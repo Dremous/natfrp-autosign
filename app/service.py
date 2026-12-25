@@ -19,6 +19,7 @@ from .errors import (
     BusyError,
     CheckinError,
     ConfigError,
+    GatewayError,
     NatfrpError,
     NotFoundError,
     ValidationError,
@@ -39,6 +40,9 @@ from .timeutil import (
 logger = logging.getLogger("natfrp_autosign")
 
 TRIGGER_LABELS = {"manual": "手动", "schedule": "定时", "catchup": "补签", "retry": "重试"}
+
+# 登录验证码遇到 50001（如极验下发 space 空间点选题型）时，单次尝试内最多换几张登录验证码
+LOGIN_CAPTCHA_TRIES = 4
 
 
 @dataclass
@@ -461,10 +465,39 @@ class CheckinService:
             log("INFO", "正在打开 natfrp 登录入口…")
             natfrp.prime_login_session()
 
-            log("INFO", "正在获取登录验证码配置…")
-            gt, challenge = natfrp.fetch_login_captcha()
-            log("INFO", f"正在请求 captcha-gateway 识别登录验证码（challenge {challenge[:8]}…）")
-            login_solution = gateway.solve(gt, challenge)
+            # 极验登录验证码可能下发 space（3D 空间点选）等暂不支持的题型：
+            # 网关返回 50001 时立刻换一张新的登录验证码重试，而不是直接浪费整轮尝试。
+            login_solution = None
+            last_gateway_error: GatewayError | None = None
+            for login_try in range(1, LOGIN_CAPTCHA_TRIES + 1):
+                log("INFO", "正在获取登录验证码配置…")
+                gt, challenge = natfrp.fetch_login_captcha()
+                log(
+                    "INFO",
+                    f"正在请求 captcha-gateway 识别登录验证码（challenge {challenge[:8]}…，"
+                    f"第 {login_try}/{LOGIN_CAPTCHA_TRIES} 张）",
+                )
+                try:
+                    login_solution = gateway.solve(gt, challenge)
+                    break
+                except GatewayError as exc:
+                    last_gateway_error = exc
+                    if not exc.retryable or exc.code != 50001:
+                        raise
+                    if login_try < LOGIN_CAPTCHA_TRIES:
+                        log(
+                            "WARN",
+                            f"登录验证码未通过（{exc.message}），换一张登录验证码重试…",
+                        )
+                        self._sleep(1.0)
+            if login_solution is None:
+                detail = last_gateway_error.message if last_gateway_error else "未知原因"
+                raise NatfrpError(
+                    f"登录验证码连续 {LOGIN_CAPTCHA_TRIES} 张未通过：{detail}",
+                    retryable=True,
+                    code="login_captcha",
+                )
+
             log("INFO", "登录验证码已通过，正在提交账号密码…")
             natfrp.submit_login(username, password, login_solution.challenge, login_solution.validate)
             natfrp.complete_openid_login()

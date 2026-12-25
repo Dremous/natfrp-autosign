@@ -5,7 +5,7 @@ from app.config import AppConfig
 from app.errors import GatewayError
 from app.natfrp import COMMON_HEADERS
 from app.security import SecretBox
-from app.service import CheckinService
+from app.service import LOGIN_CAPTCHA_TRIES, CheckinService
 from app.storage import Database
 from app.timeutil import today_in_tz
 from fakes import FakeGateway, FakeNatfrpSite, form_get
@@ -194,6 +194,76 @@ def test_gateway_non_retryable_error_stops_immediately(tmp_path) -> None:
     assert record["status"] == "failed"
     assert "API Key" in record["message"]
     assert len(gateway.calls) == 1
+
+
+def test_login_captcha_switches_challenge_on_50001(tmp_path) -> None:
+    """登录验证码遇到 50001（如极验下发 space 题型）时换一张重试，不消耗整轮尝试。"""
+    site = FakeNatfrpSite()
+    gateway = FakeGateway(
+        plan=[
+            GatewayError(
+                "captcha-gateway 未能识别验证码（50001）：solve failed: 不支持的验证码题型 pic_type=space",
+                retryable=True,
+                code=50001,
+            ),
+            GatewaySolution(challenge="login-challenge", validate="login-validate-2"),
+            GatewaySolution(challenge="sign-challenge", validate="sign-validate-2"),
+        ]
+    )
+    service, db, box, _gateway = build_service(tmp_path, site, gateway=gateway, max_attempts=1)
+
+    account = service.create_account("", "tester", "pw")
+    record = service.run_account(account["id"], "manual")
+
+    assert record["status"] == "success"
+    assert [call["gt"] for call in gateway.calls] == ["login-gt", "login-gt", "sign-gt"]
+    assert len(site.login_submissions) == 1
+    assert form_get(site.login_submissions[-1], "geetest_validate") == "login-validate-2"
+    assert form_get(site.sign_submissions[-1], "geetest_validate") == "sign-validate-2"
+    updated = db.get_account(account["id"])
+    assert updated["last_status"] == "success"
+
+
+def test_login_captcha_exhausts_tries_without_spending_attempts(tmp_path) -> None:
+    site = FakeNatfrpSite()
+    gateway = FakeGateway(
+        plan=[
+            GatewayError(
+                "captcha-gateway 未能识别验证码（50001）：solve failed: 不支持的验证码题型 pic_type=space",
+                retryable=True,
+                code=50001,
+            )
+            for _ in range(LOGIN_CAPTCHA_TRIES)
+        ]
+    )
+    service, db, box, _gateway = build_service(tmp_path, site, gateway=gateway, max_attempts=1)
+
+    account = service.create_account("", "tester", "pw")
+    record = service.run_account(account["id"], "manual")
+
+    assert record["status"] == "failed"
+    assert f"登录验证码连续 {LOGIN_CAPTCHA_TRIES} 张未通过" in record["message"]
+    assert "space" in record["message"]
+    assert len(gateway.calls) == LOGIN_CAPTCHA_TRIES
+    assert site.login_submissions == []
+    assert site.sign_submissions == []
+
+
+def test_login_captcha_non_50001_gateway_error_not_switched(tmp_path) -> None:
+    """限流/鉴权等非 50001 错误不换验证码，直接按原重试逻辑处理。"""
+    site = FakeNatfrpSite()
+    gateway = FakeGateway(
+        plan=[GatewayError("captcha-gateway 请求频率超限（42901）", retryable=True, code=42901)]
+    )
+    service, db, box, _gateway = build_service(tmp_path, site, gateway=gateway, max_attempts=1)
+
+    account = service.create_account("", "tester", "pw")
+    record = service.run_account(account["id"], "manual")
+
+    assert record["status"] == "failed"
+    assert "42901" in record["message"]
+    assert len(gateway.calls) == 1
+    assert site.login_submissions == []
 
 
 def test_sign_captcha_supports_jsonp(tmp_path) -> None:
