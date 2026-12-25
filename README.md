@@ -11,12 +11,14 @@ SakuraFrp（[natfrp.com](https://www.natfrp.com/user/)）每日自动签到服�
 
 | 模块 | 说明 |
 | --- | --- |
-| 仪表盘 | 账号数、今日已签/未签、总签到天数、下次定时时间、最近记录 |
-| 账号管理 | 添加/编辑/启用停用/删除多个 natfrp 账号，单个账号「立即签到」 |
-| 签到记录 | 每次签到的时间、触发方式、状态、流量变化、奖励、耗时 |
-| 运行日志 | 实时查看运行日志，可一键清空 |
-| 设置 | captcha-gateway 地址与 API Key、每日签到时间、随机分钟波动、时区、重试次数、重试间隔、gateway 超时、错过补签 |
-| WebUI 登录 | 通过 `ADMIN_PASSWORD` 开启；登录失败 5 次/IP 限速 5 分钟；支持深色/浅色与手机页面 |
+| 仪表盘 | 账号数、今日已签/未签、总签到天数、下次定时（波动后的具体时间 + 倒计时 + 说明）、最近记录；每 20 秒自动刷新且不打断操作，立即签到时对应卡片显示「签到中…」 |
+| 账号管理 | 添加/编辑/启用停用/删除多个 natfrp 账号，单个账号「立即签到」；多个账号可同时签到，正在签到的按钮独立禁用 |
+| 签到记录 | 时间快捷筛选（全部 / 今天 / 近 7 天 / 近 30 天）、关键字搜索、按状态/账号筛选、点击行展开完整详情、按当前筛选导出 CSV、分页加载更多 |
+| 运行日志 | 级别筛选、关键字搜索、「只看 WARN/ERROR」、自动刷新（默认开启，2 秒增量轮询）、跟随最新、一键清空 |
+| 设置 | captcha-gateway 地址与 API Key（支持连通性测试并显示地址、HTTP 状态和耗时）、每日签到时间、随机分钟波动、时区、重试次数、重试间隔、gateway 超时、错过补签；输入时实时预览下次实际触发时间；有未保存修改时切换页面会提醒 |
+| WebUI 登录 | 通过 `ADMIN_PASSWORD` 开启；登录失败 5 次/IP 限速 5 分钟；登录页支持显示/隐藏密码 |
+| 界面体验 | 深色/浅色主题（首次跟随系统，可手动切换并记住）；手机端表格自动转为卡片、工具栏全宽、触控尺寸优化；支持添加到主屏幕（PWA manifest + Service Worker 离线兜底页）；骨架屏、内联错误条重试、键盘焦点样式与 `prefers-reduced-motion` 适配 |
+| 静态资源版本 | 首页按静态目录内容哈希注入 `?v=`，静态文件 `Cache-Control: no-cache`，更新镜像后不会残留旧版 JS/CSS |
 
 ## 工作原理
 
@@ -178,7 +180,7 @@ app/
   storage.py         SQLite 数据层
   timeutil.py        时间、字节格式化、奖励文本解析
   errors.py          业务异常
-  static/            原生 WebUI（index.html / style.css / app.js）
+  static/            原生 WebUI（index.html / style.css / sw.js / icons / js/ 原生 ES 模块，零构建）
 tests/               pytest 测试（模拟 natfrp 全流程与 API）
 Dockerfile / docker-compose.yml / docker-compose.image.yml
 .github/workflows/   ci.yml（测试）与 docker.yml（构建并推送 GHCR）

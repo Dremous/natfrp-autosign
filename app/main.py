@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import logging
 import threading
@@ -12,7 +13,7 @@ from typing import Any
 
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -27,6 +28,22 @@ from .storage import Database
 from .timeutil import now_iso, today_in_tz
 
 SESSION_COOKIE = "natfrp_autosign_session"
+
+
+def compute_asset_version(static_dir: Path) -> str:
+    """按静态资源内容计算版本号，用于 index.html 的 ?v= 参数，发版后自动失效旧缓存。"""
+    digest = hashlib.sha256()
+    if static_dir.is_dir():
+        for path in sorted(p for p in static_dir.rglob("*") if p.is_file()):
+            rel = path.relative_to(static_dir).as_posix()
+            digest.update(rel.encode("utf-8"))
+            digest.update(b"\0")
+            try:
+                digest.update(path.read_bytes())
+            except OSError:
+                continue
+            digest.update(b"\0")
+    return digest.hexdigest()[:10]
 
 
 class LoginPayload(BaseModel):
@@ -255,11 +272,18 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     def list_records(
         account_id: int | None = None,
         status: str | None = None,
+        since: str | None = None,
+        q: str | None = None,
         limit: int = Query(20, ge=1, le=200),
         offset: int = Query(0, ge=0),
     ) -> dict[str, Any]:
         items, total = db.list_records(
-            account_id=account_id, status=status, limit=limit, offset=offset
+            account_id=account_id,
+            status=status,
+            limit=limit,
+            offset=offset,
+            since=(since or "").strip() or None,
+            q=(q or "").strip() or None,
         )
         return {"items": items, "total": total}
 
@@ -267,9 +291,17 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     def list_logs(
         level: str | None = None,
         after_id: int | None = None,
+        q: str | None = None,
         limit: int = Query(200, ge=1, le=500),
     ) -> dict[str, Any]:
-        return {"items": db.list_logs(level=level, after_id=after_id, limit=limit)}
+        return {
+            "items": db.list_logs(
+                level=level,
+                after_id=after_id,
+                limit=limit,
+                q=(q or "").strip() or None,
+            )
+        }
 
     @protected.delete("/logs")
     def clear_logs() -> dict[str, Any]:
@@ -284,6 +316,14 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     def put_settings(payload: SettingsPayload) -> dict[str, Any]:
         return service.update_settings(payload.model_dump())
 
+    @protected.get("/schedule/preview")
+    def schedule_preview(
+        schedule_time: str,
+        jitter_minutes: int = Query(10, ge=0, le=60),
+        timezone: str | None = None,
+    ) -> dict[str, Any]:
+        return service.preview_schedule(schedule_time, jitter_minutes, timezone)
+
     @protected.post("/gateway/test")
     def test_gateway() -> dict[str, Any]:
         settings = service.get_runtime_settings()
@@ -292,18 +332,24 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         origin = gateway_origin(settings.gateway_url)
         if not origin:
             return {"ok": False, "status_code": None, "message": "captcha-gateway 地址格式不正确"}
+        started = time_module.monotonic()
         try:
             resp = httpx.get(origin, timeout=8.0, follow_redirects=True)
         except httpx.HTTPError as exc:
             return {
                 "ok": False,
                 "status_code": None,
+                "url": origin,
+                "latency_ms": None,
                 "message": f"无法连接 {origin}：{type(exc).__name__}: {exc}",
             }
+        latency_ms = int((time_module.monotonic() - started) * 1000)
         return {
             "ok": resp.status_code < 500,
             "status_code": resp.status_code,
-            "message": f"已连接到 {origin}（HTTP {resp.status_code}）",
+            "url": origin,
+            "latency_ms": latency_ms,
+            "message": f"已连接到 {origin}（HTTP {resp.status_code}，{latency_ms} ms）",
         }
 
     app.include_router(public)
@@ -311,12 +357,60 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
 
     # ── 静态 WebUI ───────────────────────────────────────────
     static_dir = Path(__file__).resolve().parent / "static"
+    asset_version = compute_asset_version(static_dir)
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
+    @app.middleware("http")
+    async def static_cache_control(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith("/static/"):
+            # 始终向服务端校验（命中 ETag 时返回 304），配合 index.html 的 ?v=hash 避免发版后旧缓存
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
     @app.get("/", include_in_schema=False)
-    def index() -> FileResponse:
+    def index() -> HTMLResponse:
+        html = (static_dir / "index.html").read_text(encoding="utf-8")
+        html = html.replace("__ASSET_VERSION__", asset_version)
+        return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
+
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    def manifest() -> JSONResponse:
+        return JSONResponse(
+            {
+                "name": "NatFrp 自动签到",
+                "short_name": "NatFrp 签到",
+                "description": "SakuraFrp 每日自动签到管理后台",
+                "lang": "zh-CN",
+                "start_url": "/",
+                "scope": "/",
+                "display": "standalone",
+                "background_color": "#0a0f1e",
+                "theme_color": "#0a0f1e",
+                "icons": [
+                    {
+                        "src": "/static/icons/icon-192.png",
+                        "sizes": "192x192",
+                        "type": "image/png",
+                        "purpose": "any",
+                    },
+                    {
+                        "src": "/static/icons/icon-512.png",
+                        "sizes": "512x512",
+                        "type": "image/png",
+                        "purpose": "any maskable",
+                    },
+                ],
+            },
+            media_type="application/manifest+json",
+        )
+
+    @app.get("/sw.js", include_in_schema=False)
+    def service_worker() -> FileResponse:
         return FileResponse(
-            str(static_dir / "index.html"), headers={"Cache-Control": "no-cache"}
+            str(static_dir / "sw.js"),
+            media_type="application/javascript",
+            headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
         )
 
     @app.get("/favicon.ico", include_in_schema=False)

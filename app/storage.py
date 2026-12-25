@@ -9,6 +9,13 @@ from typing import Any, Iterable
 
 from .timeutil import now_iso
 
+
+def _like_pattern(keyword: str) -> str:
+    """把关键字转成 SQL LIKE 子串模式，转义 % _ \\，配合 ESCAPE '\\' 使用。"""
+    escaped = keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -208,6 +215,8 @@ class Database:
         status: str | None = None,
         limit: int = 20,
         offset: int = 0,
+        since: str | None = None,
+        q: str | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         clauses: list[str] = []
         params: list[Any] = []
@@ -217,6 +226,16 @@ class Database:
         if status:
             clauses.append("status = ?")
             params.append(status)
+        if since:
+            clauses.append("started_at >= ?")
+            params.append(since)
+        if q:
+            like = _like_pattern(q)
+            clauses.append(
+                "(message LIKE ? ESCAPE '\\' OR account_name LIKE ? ESCAPE '\\' "
+                "OR reward LIKE ? ESCAPE '\\')"
+            )
+            params.extend([like, like, like])
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with self._lock:
             total = int(
@@ -253,6 +272,7 @@ class Database:
         level: str | None = None,
         after_id: int | None = None,
         limit: int = 200,
+        q: str | None = None,
     ) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 500))
         params: list[Any] = []
@@ -260,6 +280,9 @@ class Database:
         if level:
             clauses.append("level = ?")
             params.append(level.upper())
+        if q:
+            clauses.append("message LIKE ? ESCAPE '\\'")
+            params.append(_like_pattern(q))
         if after_id is not None:
             clauses.append("id > ?")
             params.append(int(after_id))

@@ -31,14 +31,46 @@ def test_health_index_and_static(app_client) -> None:
     index = client.get("/")
     assert index.status_code == 200
     assert "NatFrp 自动签到" in index.text
+    assert "__ASSET_VERSION__" not in index.text
+    assert '?v=' in index.text
+    assert 'rel="manifest"' in index.text
+    assert 'type="module"' in index.text
+    assert index.headers["cache-control"] == "no-cache"
 
-    script = client.get("/static/app.js")
+    script = client.get("/static/js/app.js")
     assert script.status_code == 200
-    assert "loadOverview" in script.text
+    assert "./dashboard.js" in script.text
+
+    dashboard = client.get("/static/js/dashboard.js")
+    assert dashboard.status_code == 200
+    assert "loadOverview" in dashboard.text
+    assert "no-cache" in dashboard.headers.get("cache-control", "")
+
+    # 旧单文件脚本已拆分移除
+    assert client.get("/static/app.js").status_code == 404
 
     css = client.get("/static/style.css")
     assert css.status_code == 200
     assert "--accent" in css.text
+    assert ".skeleton" in css.text
+    assert "prefers-reduced-motion" in css.text
+    assert "no-cache" in css.headers.get("cache-control", "")
+
+    manifest = client.get("/manifest.webmanifest")
+    assert manifest.status_code == 200
+    assert manifest.headers["content-type"].startswith("application/manifest+json")
+    icons = [icon["src"] for icon in manifest.json()["icons"]]
+    assert "/static/icons/icon-192.png" in icons
+    assert "/static/icons/icon-512.png" in icons
+
+    icon = client.get("/static/icons/icon-192.png")
+    assert icon.status_code == 200
+    assert icon.headers["content-type"] == "image/png"
+
+    sw = client.get("/sw.js")
+    assert sw.status_code == 200
+    assert sw.headers.get("service-worker-allowed") == "/"
+    assert "addEventListener('fetch'" in sw.text
 
 
 def test_auth_required_and_login_flow(app_client) -> None:
@@ -278,5 +310,148 @@ def test_gateway_test_endpoint(app_client, monkeypatch) -> None:
     monkeypatch.setattr("app.main.httpx.get", fake_get)
     response = client.post("/api/gateway/test")
     assert response.status_code == 200
-    assert response.json()["ok"] is True
+    data = response.json()
+    assert data["ok"] is True
     assert called["url"] == "http://gw.local:8000"
+    assert data["url"] == "http://gw.local:8000"
+    assert isinstance(data["latency_ms"], int)
+    assert "http://gw.local:8000" in data["message"]
+    assert "ms" in data["message"]
+
+
+def test_gateway_test_unreachable_reports_url(app_client, monkeypatch) -> None:
+    client, app = app_client
+    login(client)
+    client.put("/api/settings", json={"gateway_url": "http://gw.local:8000/solve"})
+
+    def fake_get(url, timeout=8.0, follow_redirects=True):
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr("app.main.httpx.get", fake_get)
+    response = client.post("/api/gateway/test")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["ok"] is False
+    assert data["url"] == "http://gw.local:8000"
+    assert data["latency_ms"] is None
+    assert "http://gw.local:8000" in data["message"]
+
+
+def test_schedule_preview_endpoint(app_client) -> None:
+    client, app = app_client
+    assert client.get(
+        "/api/schedule/preview", params={"schedule_time": "08:30"}
+    ).status_code == 401
+
+    login(client)
+    saved_before = client.get("/api/settings").json()
+    response = client.get(
+        "/api/schedule/preview",
+        params={"schedule_time": "09:15", "jitter_minutes": 20, "timezone": "Asia/Shanghai"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["time"] == "09:15"
+    assert data["jitter_minutes"] == 20
+    assert data["timezone"] == "Asia/Shanghai"
+    assert data["next_run_at"]
+    assert isinstance(data["next_run_ts"], int)
+
+    # 预览不应修改已保存的定时设置
+    saved_after = client.get("/api/settings").json()
+    assert saved_after["schedule_time"] == saved_before["schedule_time"]
+    assert saved_after["schedule_jitter_minutes"] == saved_before["schedule_jitter_minutes"]
+    assert saved_after["timezone"] == saved_before["timezone"]
+
+    zero = client.get(
+        "/api/schedule/preview",
+        params={"schedule_time": "07:00", "jitter_minutes": 0},
+    )
+    assert zero.status_code == 200
+    assert zero.json()["jitter_minutes"] == 0
+    assert zero.json()["timezone"] == "Asia/Shanghai"
+
+    assert client.get(
+        "/api/schedule/preview", params={"schedule_time": "25:99"}
+    ).status_code == 400
+    assert client.get(
+        "/api/schedule/preview",
+        params={"schedule_time": "08:30", "timezone": "Mars/Olympus"},
+    ).status_code == 400
+    assert client.get(
+        "/api/schedule/preview", params={"schedule_time": "08:30", "jitter_minutes": -1}
+    ).status_code == 422
+    assert client.get(
+        "/api/schedule/preview", params={"schedule_time": "08:30", "jitter_minutes": 61}
+    ).status_code == 422
+
+
+def test_records_and_logs_filters(app_client) -> None:
+    client, app = app_client
+    login(client)
+    db = app.state.db
+    db.add_record(
+        account_id=1,
+        account_name="alpha",
+        started_at="2026-12-20T01:00:00+00:00",
+        finished_at="2026-12-20T01:00:02+00:00",
+        duration_ms=1500,
+        trigger="schedule",
+        status="success",
+        message="获得 1.6 GiB 流量",
+        reward="1.6 GiB",
+        days=3,
+    )
+    db.add_record(
+        account_id=2,
+        account_name="beta",
+        started_at="2026-12-24T10:00:00+00:00",
+        finished_at="2026-12-24T10:00:05+00:00",
+        duration_ms=5200,
+        trigger="manual",
+        status="failed",
+        message="验证码识别失败",
+    )
+    db.add_record(
+        account_id=1,
+        account_name="alpha",
+        started_at="2026-12-25T02:00:00+00:00",
+        finished_at="2026-12-25T02:00:03+00:00",
+        duration_ms=3000,
+        trigger="catchup",
+        status="already",
+        message="今日已签到 100%",
+        reward="100%",
+        days=4,
+    )
+
+    assert client.get("/api/records").json()["total"] == 3
+    assert client.get("/api/records", params={"q": "alpha"}).json()["total"] == 2
+    assert client.get("/api/records", params={"q": "验证码"}).json()["total"] == 1
+    assert client.get("/api/records", params={"q": "1.6 GiB"}).json()["total"] == 1
+    # LIKE 通配符按字面匹配
+    assert client.get("/api/records", params={"q": "%"}).json()["total"] == 1
+    assert client.get("/api/records", params={"q": "_"}).json()["total"] == 0
+    assert client.get("/api/records", params={"q": "   "}).json()["total"] == 3
+
+    since = "2026-12-24T00:00:00+00:00"
+    assert client.get("/api/records", params={"since": since}).json()["total"] == 2
+    combined = client.get("/api/records", params={"since": since, "q": "alpha"}).json()
+    assert combined["total"] == 1
+    assert combined["items"][0]["status"] == "already"
+    assert client.get("/api/records").json()["items"][0]["account_name"] == "alpha"
+
+    db.add_log("INFO", "login ok", 1)
+    db.add_log("ERROR", "captcha failed 100%", 1)
+    db.add_log("WARN", "retry later", 1)
+    logs = client.get("/api/logs", params={"q": "captcha"}).json()["items"]
+    assert len(logs) == 1
+    assert logs[0]["level"] == "ERROR"
+    logs = client.get("/api/logs", params={"q": "100%"}).json()["items"]
+    assert len(logs) == 1
+    logs = client.get("/api/logs", params={"q": "%"}).json()["items"]
+    assert len(logs) == 1
+    assert client.get("/api/logs", params={"q": "_"}).json()["items"] == []
+    warn_logs = client.get("/api/logs", params={"level": "WARN"}).json()["items"]
+    assert len(warn_logs) == 1
+    assert warn_logs[0]["message"] == "retry later"

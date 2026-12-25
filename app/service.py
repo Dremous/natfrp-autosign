@@ -230,9 +230,13 @@ class CheckinService:
             self.db.set_settings(updates)
         return self.public_settings()
 
-    def resolve_jitter_seed(self, settings: RuntimeSettings) -> str:
-        """返回安装级随机种子（首次使用时生成并持久化）；关闭波动时返回空串。"""
-        if settings.schedule_jitter_minutes <= 0:
+    def resolve_jitter_seed(self, settings: RuntimeSettings, *, active: bool | None = None) -> str:
+        """返回安装级随机种子（首次使用时生成并持久化）。
+
+        active 为 None 时按已保存的波动设置判断；预览未保存的波动设置时可显式传 True。
+        """
+        enabled = settings.schedule_jitter_minutes > 0 if active is None else active
+        if not enabled:
             return ""
         if settings.schedule_jitter_seed:
             return settings.schedule_jitter_seed
@@ -243,24 +247,62 @@ class CheckinService:
                 self.db.set_settings({"schedule_jitter_seed": seed})
             return seed
 
-    def schedule_info(self) -> dict[str, Any]:
-        settings = self.get_runtime_settings()
-        now = datetime.now(ZoneInfo(settings.timezone))
-        jitter_seed = self.resolve_jitter_seed(settings)
+    def _schedule_payload(
+        self,
+        schedule_time: str,
+        jitter_minutes: int,
+        timezone: str,
+        catch_up: bool,
+    ) -> dict[str, Any]:
+        jitter_seed = self.resolve_jitter_seed(
+            self.get_runtime_settings(), active=jitter_minutes > 0
+        )
+        now = datetime.now(ZoneInfo(timezone))
         next_run = compute_next_run(
             now,
-            settings.schedule_time,
-            jitter_minutes=settings.schedule_jitter_minutes,
+            schedule_time,
+            jitter_minutes=jitter_minutes,
             jitter_seed=jitter_seed,
         )
         return {
-            "time": settings.schedule_time,
-            "timezone": settings.timezone,
-            "catch_up": settings.catch_up,
-            "jitter_minutes": settings.schedule_jitter_minutes,
+            "time": schedule_time,
+            "timezone": timezone,
+            "catch_up": catch_up,
+            "jitter_minutes": jitter_minutes,
             "next_run_at": next_run.isoformat(),
             "next_run_ts": int(next_run.timestamp()),
         }
+
+    def schedule_info(self) -> dict[str, Any]:
+        settings = self.get_runtime_settings()
+        return self._schedule_payload(
+            settings.schedule_time,
+            settings.schedule_jitter_minutes,
+            settings.timezone,
+            settings.catch_up,
+        )
+
+    def preview_schedule(
+        self,
+        schedule_time: str,
+        jitter_minutes: int,
+        timezone: str | None = None,
+    ) -> dict[str, Any]:
+        """按尚未保存的时间/波动/时区预览下一次实际触发时间（不修改设置）。"""
+        value = str(schedule_time).strip()
+        try:
+            parse_hhmm(value)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        if not 0 <= jitter_minutes <= MAX_JITTER_MINUTES:
+            raise ValidationError(f"随机波动应在 0–{MAX_JITTER_MINUTES} 分钟之间")
+        settings = self.get_runtime_settings()
+        tz_name = (timezone or settings.timezone).strip() or settings.timezone
+        try:
+            ZoneInfo(tz_name)
+        except Exception as exc:
+            raise ValidationError("时区无效，请使用 IANA 时区名，例如 Asia/Shanghai") from exc
+        return self._schedule_payload(value, jitter_minutes, tz_name, settings.catch_up)
 
     # ── 账号公开视图 ──────────────────────────────────────────
     def list_accounts_public(self) -> list[dict[str, Any]]:

@@ -2,10 +2,28 @@
 <html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" id="meta-theme-color" content="#0a0f1e" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="NatFrp 签到" />
   <title>NatFrp 自动签到</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%235b8cff'/%3E%3Cstop offset='1' stop-color='%237c5cff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Ctext x='32' y='44' font-family='Arial,sans-serif' font-size='34' font-weight='700' text-anchor='middle' fill='white'%3EN%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/style.css?v=1.0.0" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
+  <script>
+    /* 在首屏渲染前应用主题，避免闪烁：优先本地手动选择，其次跟随系统 */
+    (function () {
+      try {
+        var saved = localStorage.getItem('natfrp-autosign-theme');
+        var theme = saved === 'light' || saved === 'dark'
+          ? saved
+          : (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+        document.documentElement.dataset.theme = theme;
+      } catch (e) { /* ignore */ }
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/style.css?v=__ASSET_VERSION__" />
 </head>
 <body>
   <!-- 登录页 -->
@@ -27,9 +45,12 @@
         </label>
         <label class="field">
           <span>密码</span>
-          <input id="login-password" type="password" autocomplete="current-password" placeholder="ADMIN_PASSWORD" />
+          <div class="password-wrap">
+            <input id="login-password" type="password" autocomplete="current-password" placeholder="ADMIN_PASSWORD" />
+            <button type="button" class="password-toggle" id="login-password-toggle" aria-label="显示密码" aria-pressed="false">显示</button>
+          </div>
         </label>
-        <div id="login-error" class="form-error hidden"></div>
+        <div id="login-error" class="form-error hidden" role="alert"></div>
         <button type="submit" class="btn primary block" id="login-submit">登录</button>
       </form>
     </div>
@@ -46,7 +67,7 @@
           <div class="brand-sub">natfrp-autosign</div>
         </div>
       </div>
-      <nav class="nav">
+      <nav class="nav" aria-label="主导航">
         <button class="nav-item active" data-view="dashboard">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.6"/><rect x="14" y="3" width="7" height="7" rx="1.6"/><rect x="3" y="14" width="7" height="7" rx="1.6"/><rect x="14" y="14" width="7" height="7" rx="1.6"/></svg>
           <span>仪表盘</span>
@@ -82,7 +103,7 @@
         <h1 id="page-title">仪表盘</h1>
         <div class="topbar-right">
           <span id="clock" class="clock"></span>
-          <button id="theme-btn" class="icon-btn" title="切换深色 / 浅色主题" aria-label="切换主题">
+          <button id="theme-btn" class="icon-btn" title="切换深色 / 浅色主题" aria-label="切换深色或浅色主题">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 14.2A8.5 8.5 0 0 1 9.8 3.8a8.5 8.5 0 1 0 10.4 10.4Z"/></svg>
           </button>
         </div>
@@ -99,26 +120,28 @@
             <button class="link-btn" data-goto="settings">设置</button>
             填写打码服务地址和 API Key。
           </div>
-          <div class="stat-grid">
+          <div id="dash-error" class="hidden" aria-live="polite"></div>
+          <div class="stat-grid" aria-label="运行概况">
             <div class="stat-card">
               <div class="stat-label">账号</div>
-              <div class="stat-value" id="stat-accounts">–</div>
-              <div class="stat-sub" id="stat-accounts-sub">–</div>
+              <div class="stat-value" id="stat-accounts"><span class="skeleton skeleton-text"></span></div>
+              <div class="stat-sub" id="stat-accounts-sub">加载中…</div>
             </div>
             <div class="stat-card">
               <div class="stat-label">今日已签到</div>
-              <div class="stat-value" id="stat-signed">–</div>
-              <div class="stat-sub" id="stat-signed-sub">–</div>
+              <div class="stat-value" id="stat-signed"><span class="skeleton skeleton-text"></span></div>
+              <div class="stat-sub" id="stat-signed-sub">加载中…</div>
             </div>
             <div class="stat-card">
               <div class="stat-label">下次定时签到</div>
-              <div class="stat-value stat-value-sm" id="stat-next-time">–</div>
+              <div class="stat-value stat-value-sm" id="stat-next-time"><span class="skeleton skeleton-text"></span></div>
               <div class="stat-sub" id="stat-countdown">–</div>
+              <div class="stat-note" id="stat-next-note"></div>
             </div>
             <div class="stat-card">
               <div class="stat-label">captcha-gateway</div>
-              <div class="stat-value stat-value-sm" id="stat-gateway">–</div>
-              <div class="stat-sub" id="stat-gateway-sub">–</div>
+              <div class="stat-value stat-value-sm" id="stat-gateway"><span class="skeleton skeleton-text"></span></div>
+              <div class="stat-sub" id="stat-gateway-sub">加载中…</div>
             </div>
           </div>
 
@@ -126,7 +149,7 @@
             <h2>账号状态</h2>
             <button class="btn ghost small" id="dash-refresh">刷新</button>
           </div>
-          <div id="dash-accounts" class="account-grid"></div>
+          <div id="dash-accounts" class="account-grid" aria-live="polite"></div>
 
           <div class="section-head">
             <h2>最近记录</h2>
@@ -144,6 +167,7 @@
             </div>
             <button class="btn primary" id="add-account-btn">＋ 添加账号</button>
           </div>
+          <div id="accounts-error" class="hidden" aria-live="polite"></div>
           <div id="accounts-table" class="table-wrap"></div>
         </section>
 
@@ -152,10 +176,18 @@
           <div class="section-head">
             <div>
               <h2>签到记录</h2>
-              <p class="muted small">每次执行的结果、奖励流量与耗时</p>
+              <p class="muted small">每次执行的结果、奖励流量与耗时；点击记录可展开详情</p>
             </div>
+            <button class="btn ghost small" id="records-export" type="button">导出 CSV</button>
           </div>
           <div class="toolbar">
+            <div class="segmented" id="records-range" role="group" aria-label="时间范围">
+              <button type="button" data-range="" class="active" aria-pressed="true">全部</button>
+              <button type="button" data-range="today" aria-pressed="false">今天</button>
+              <button type="button" data-range="7d" aria-pressed="false">近 7 天</button>
+              <button type="button" data-range="30d" aria-pressed="false">近 30 天</button>
+            </div>
+            <input id="records-search" class="search-input" type="search" placeholder="搜索账号 / 奖励 / 说明" aria-label="搜索签到记录" />
             <select id="records-status-filter" aria-label="按状态筛选">
               <option value="">全部状态</option>
               <option value="success">签到成功</option>
@@ -167,7 +199,8 @@
             </select>
             <button class="btn ghost small" id="records-refresh">刷新</button>
           </div>
-          <div id="records-list" class="table-wrap"></div>
+          <div id="records-error" class="hidden" aria-live="polite"></div>
+          <div id="records-list" class="table-wrap" aria-live="polite"></div>
           <div class="center"><button id="records-more" class="btn ghost hidden">加载更多</button></div>
         </section>
 
@@ -186,12 +219,16 @@
                 <option value="WARN">WARN</option>
                 <option value="ERROR">ERROR</option>
               </select>
-              <label class="check"><input type="checkbox" id="logs-auto" /> 自动刷新</label>
+              <input id="logs-search" class="search-input" type="search" placeholder="搜索日志内容" aria-label="搜索日志内容" />
+              <label class="check"><input type="checkbox" id="logs-issues" /> 只看 WARN/ERROR</label>
+              <label class="check"><input type="checkbox" id="logs-auto" checked /> 自动刷新</label>
+              <label class="check"><input type="checkbox" id="logs-follow" checked /> 跟随最新</label>
               <button class="btn ghost small" id="logs-refresh">刷新</button>
               <button class="btn danger small" id="logs-clear">清空</button>
             </div>
           </div>
-          <div id="logs-list" class="log-terminal"></div>
+          <div id="logs-error" class="hidden" aria-live="polite"></div>
+          <div id="logs-list" class="log-terminal" aria-live="polite"></div>
         </section>
 
         <!-- 设置 -->
@@ -202,6 +239,7 @@
               <p class="muted small">打码服务、定时计划与失败重试策略</p>
             </div>
           </div>
+          <div id="settings-error" class="hidden" aria-live="polite"></div>
           <form id="settings-form" class="settings-grid" autocomplete="off">
             <div class="card span2">
               <h3>captcha-gateway 打码服务</h3>
@@ -218,7 +256,7 @@
               <label class="check"><input type="checkbox" id="set-gateway-clear" /> 清除已保存的 API Key</label>
               <div class="inline-actions">
                 <button type="button" class="btn ghost" id="gateway-test">测试连通性</button>
-                <span id="gateway-test-result" class="muted small"></span>
+                <span id="gateway-test-result" class="muted small" aria-live="polite"></span>
               </div>
             </div>
 
@@ -245,6 +283,7 @@
                 </datalist>
               </label>
               <label class="check"><input type="checkbox" id="set-catchup" /> 错过定时后自动补签</label>
+              <div class="schedule-preview" id="schedule-preview" aria-live="polite">按当前设置，下次实际触发：—</div>
             </div>
 
             <div class="card">
@@ -266,7 +305,8 @@
 
             <div class="span2 form-actions">
               <button type="submit" class="btn primary" id="settings-save">保存设置</button>
-              <span id="settings-saved" class="muted small"></span>
+              <span id="settings-saved" class="muted small" aria-live="polite"></span>
+              <span id="settings-dirty" class="small warn-text hidden">有未保存的更改</span>
             </div>
           </form>
         </section>
@@ -275,7 +315,7 @@
   </div>
 
   <div id="modal-root"></div>
-  <div id="toast-root"></div>
-  <script src="/static/app.js?v=1.0.0"></script>
+  <div id="toast-root" aria-live="polite"></div>
+  <script type="module" src="/static/js/app.js?v=__ASSET_VERSION__"></script>
 </body>
 </html>
