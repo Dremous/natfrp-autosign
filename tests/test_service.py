@@ -1,0 +1,265 @@
+import httpx
+
+from app.captcha_gateway import GatewaySolution
+from app.config import AppConfig
+from app.errors import GatewayError
+from app.natfrp import COMMON_HEADERS
+from app.security import SecretBox
+from app.service import CheckinService
+from app.storage import Database
+from app.timeutil import today_in_tz
+from fakes import FakeGateway, FakeNatfrpSite, form_get
+
+
+def build_service(
+    tmp_path,
+    site: FakeNatfrpSite,
+    *,
+    gateway: FakeGateway | None = None,
+    max_attempts: int = 3,
+    retry_delay: int = 0,
+    configure_gateway: bool = True,
+):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    config = AppConfig(data_dir=data_dir, scheduler_enabled=False)
+    box = SecretBox(data_dir / "secret.key")
+    db = Database(data_dir / "db.sqlite")
+    gw = gateway if gateway is not None else FakeGateway()
+    service = CheckinService(
+        db,
+        box,
+        config,
+        client_factory=lambda: httpx.Client(
+            transport=httpx.MockTransport(site.handler),
+            follow_redirects=False,
+            headers=dict(COMMON_HEADERS),
+        ),
+        gateway_factory=lambda url, key, timeout: gw,
+        sleep_fn=lambda seconds: None,
+        account_delay_sec=0,
+    )
+    if configure_gateway:
+        service.update_settings(
+            {
+                "gateway_url": "http://gw.local:8000",
+                "gateway_api_key": "gateway-secret-key",
+                "max_attempts": max_attempts,
+                "retry_delay_sec": retry_delay,
+                "gateway_timeout": 120,
+            }
+        )
+    return service, db, box, gw
+
+
+def test_checkin_success_flow(tmp_path) -> None:
+    site = FakeNatfrpSite()
+    service, db, box, gateway = build_service(tmp_path, site)
+
+    account = service.create_account("主号", "tester", "natfrp-password-123")
+    record = service.run_account(account["id"], "manual")
+
+    assert record["status"] == "success"
+    assert record["reward"] == "1.6 GiB"
+    assert record["days"] == 11
+    assert record["traffic"] == "11.60 GiB"
+    assert record["sign_total"] == "52.10 GiB"
+    assert "获得 1.6 GiB 流量" in record["message"]
+    assert record["trigger"] == "manual"
+
+    # 登录 + 签到各调用一次 gateway
+    assert [call["gt"] for call in gateway.calls] == ["login-gt", "sign-gt"]
+    assert [call["version"] for call in gateway.calls] == ["3", "3"]
+
+    login_form = site.login_submissions[0]
+    assert form_get(login_form, "username") == "tester"
+    assert form_get(login_form, "geetest_id") == "login-challenge"
+    assert form_get(login_form, "geetest_challenge") == "login-challenge"
+    assert form_get(login_form, "geetest_validate") == "validate-1"
+    assert form_get(login_form, "geetest_seccode") == "validate-1|jordan"
+
+    sign_form = site.sign_submissions[0]
+    assert form_get(sign_form, "geetest_challenge") == "sign-challenge"
+    assert form_get(sign_form, "geetest_validate") == "validate-2"
+    assert form_get(sign_form, "geetest_seccode") == "validate-2|jordan"
+
+    updated = db.get_account(account["id"])
+    assert updated["last_status"] == "success"
+    assert updated["last_reward"] == "1.6 GiB"
+    assert updated["last_days"] == 11
+    assert updated["last_traffic"] == "11.60 GiB"
+    assert updated["signed_date"] == today_in_tz("Asia/Shanghai")
+
+    # 密码落库为密文，可解密；日志不含密码与网关 Key；公开视图不含密文
+    assert updated["password_enc"] != "natfrp-password-123"
+    assert box.decrypt(updated["password_enc"]) == "natfrp-password-123"
+    log_text = "\n".join(row["message"] for row in db.list_logs(limit=500))
+    assert "natfrp-password-123" not in log_text
+    assert "gateway-secret-key" not in log_text
+
+    public = service.list_accounts_public()[0]
+    assert "password_enc" not in public
+    assert "password" not in public
+    assert public["signed_today"] is True
+
+
+def test_already_signed_skips_sign(tmp_path) -> None:
+    site = FakeNatfrpSite(signed_initial=True)
+    service, db, box, gateway = build_service(tmp_path, site)
+
+    account = service.create_account("", "tester", "pw")
+    record = service.run_account(account["id"], "manual")
+
+    assert record["status"] == "already"
+    assert record["days"] == 10
+    assert record["traffic"] == "10.00 GiB"
+    assert "今日已签到" in record["message"]
+    assert [call["gt"] for call in gateway.calls] == ["login-gt"]
+    assert site.sign_submissions == []
+
+
+def test_sign_not_effective_retries_then_fails(tmp_path) -> None:
+    site = FakeNatfrpSite(signed_after=False)
+    service, db, box, gateway = build_service(tmp_path, site, max_attempts=2)
+
+    account = service.create_account("", "tester", "pw")
+    record = service.run_account(account["id"], "manual")
+
+    assert record["status"] == "failed"
+    assert "签到提交后状态未变更" in record["message"]
+    assert len(gateway.calls) == 4  # 每次尝试：登录验证码 + 签到验证码
+    assert len(site.sign_submissions) == 2
+    assert db.get_account(account["id"])["last_status"] == "failed"
+
+
+def test_login_captcha_rate_limited_is_not_retried(tmp_path) -> None:
+    site = FakeNatfrpSite(login_captcha_error="操作频繁, 请 24 小时后重试")
+    service, db, box, gateway = build_service(tmp_path, site, max_attempts=3)
+
+    account = service.create_account("", "tester", "pw")
+    record = service.run_account(account["id"], "manual")
+
+    assert record["status"] == "failed"
+    assert "频率限制" in record["message"]
+    assert "24 小时" in record["message"]
+    assert gateway.calls == []
+    assert site.login_submissions == []
+
+
+def test_wrong_password_fails_fast(tmp_path) -> None:
+    site = FakeNatfrpSite(login_response={"success": False, "message": "用户名或密码错误"})
+    service, db, box, gateway = build_service(tmp_path, site, max_attempts=3)
+
+    account = service.create_account("", "tester", "bad-pw")
+    record = service.run_account(account["id"], "manual")
+
+    assert record["status"] == "failed"
+    assert "用户名或密码错误" in record["message"]
+    assert len(gateway.calls) == 1
+    assert len(site.login_submissions) == 1
+
+
+def test_gateway_recognition_error_retries_with_new_captcha(tmp_path) -> None:
+    site = FakeNatfrpSite()
+    gateway = FakeGateway(
+        plan=[
+            GatewaySolution(challenge="login-challenge", validate="login-validate"),
+            GatewayError("captcha-gateway 未能识别验证码（50001）", retryable=True, code=50001),
+            GatewaySolution(challenge="login-challenge", validate="login-validate-2"),
+            GatewaySolution(challenge="sign-challenge", validate="sign-validate-2"),
+        ]
+    )
+    service, db, box, _gateway = build_service(tmp_path, site, gateway=gateway, max_attempts=3)
+
+    account = service.create_account("", "tester", "pw")
+    record = service.run_account(account["id"], "manual")
+
+    assert record["status"] == "success"
+    assert len(gateway.calls) == 4
+    assert [call["gt"] for call in gateway.calls] == ["login-gt", "sign-gt", "login-gt", "sign-gt"]
+    assert form_get(site.login_submissions[-1], "geetest_validate") == "login-validate-2"
+    assert form_get(site.sign_submissions[-1], "geetest_validate") == "sign-validate-2"
+
+
+def test_gateway_non_retryable_error_stops_immediately(tmp_path) -> None:
+    site = FakeNatfrpSite()
+    gateway = FakeGateway(
+        plan=[GatewayError("captcha-gateway 拒绝了 API Key（40101）", retryable=False, code=40101)]
+    )
+    service, db, box, _gateway = build_service(tmp_path, site, gateway=gateway, max_attempts=3)
+
+    account = service.create_account("", "tester", "pw")
+    record = service.run_account(account["id"], "manual")
+
+    assert record["status"] == "failed"
+    assert "API Key" in record["message"]
+    assert len(gateway.calls) == 1
+
+
+def test_sign_captcha_supports_jsonp(tmp_path) -> None:
+    site = FakeNatfrpSite(sign_jsonp=True)
+    service, db, box, gateway = build_service(tmp_path, site)
+
+    account = service.create_account("", "tester", "pw")
+    record = service.run_account(account["id"], "manual")
+
+    assert record["status"] == "success"
+    assert [call["gt"] for call in gateway.calls] == ["login-gt", "sign-gt"]
+
+
+def test_missing_gateway_url_fails_without_network(tmp_path) -> None:
+    site = FakeNatfrpSite()
+    service, db, box, gateway = build_service(tmp_path, site, configure_gateway=False)
+
+    account = service.create_account("", "tester", "pw")
+    record = service.run_account(account["id"], "manual")
+
+    assert record["status"] == "failed"
+    assert "未配置 captcha-gateway 地址" in record["message"]
+    assert site.requests == []
+    assert gateway.calls == []
+
+
+def test_scheduled_run_skips_accounts_done_today(tmp_path) -> None:
+    site = FakeNatfrpSite(signed_initial=True)
+    service, db, box, gateway = build_service(tmp_path, site)
+
+    account = service.create_account("", "tester", "pw")
+    first = service.run_account(account["id"], "manual")
+    assert first["status"] == "already"
+    request_count = len(site.requests)
+
+    results = service.run_scheduled_accounts("schedule")
+    assert results == []
+    assert len(site.requests) == request_count
+
+
+def test_scheduled_run_skips_disabled_accounts(tmp_path) -> None:
+    site = FakeNatfrpSite()
+    service, db, box, gateway = build_service(tmp_path, site)
+
+    service.create_account("", "tester", "pw", enabled=False)
+    results = service.run_scheduled_accounts("schedule")
+    assert results == []
+    assert site.requests == []
+    assert gateway.calls == []
+
+
+def test_update_account_requires_username_and_resets_stats(tmp_path) -> None:
+    site = FakeNatfrpSite()
+    service, db, box, gateway = build_service(tmp_path, site)
+
+    account = service.create_account("备注", "user-a", "pw-a")
+    db.update_account(account["id"], last_status="success", signed_date="2026-12-25", last_days=5)
+
+    updated = service.update_account(account["id"], {"username": "user-b"})
+    assert updated["username"] == "user-b"
+    assert updated["last_status"] is None
+    assert updated["signed_date"] is None
+
+    # 不传密码时保持原密码
+    assert box.decrypt(db.get_account(account["id"])["password_enc"]) == "pw-a"
+
+    updated = service.update_account(account["id"], {"password": "pw-b"})
+    assert box.decrypt(db.get_account(account["id"])["password_enc"]) == "pw-b"
+    assert updated["username"] == "user-b"
