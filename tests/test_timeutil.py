@@ -90,10 +90,11 @@ def test_compute_next_run_with_jitter_uses_actual_time() -> None:
 
 
 def test_compute_next_run_with_jitter_across_midnight() -> None:
+    # 00:05 向前波动超过 5 分钟才会跨到前一天
     seed = next(
         s
         for s in (f"seed-{i}" for i in range(500))
-        if daily_jitter_minutes("2026-12-26", "00:05", 10, s) < 0
+        if daily_jitter_minutes("2026-12-26", "00:05", 10, s) < -5
     )
     target = jittered_occurrence(
         date(2026, 12, 26), "00:05", TZ, jitter_minutes=10, jitter_seed=seed
