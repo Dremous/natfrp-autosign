@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo
 
 _HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+
+# 定时签到随机分钟波动：默认 ±10 分钟，最大 ±60 分钟
+DEFAULT_JITTER_MINUTES = 10
+MAX_JITTER_MINUTES = 60
 
 
 def now_utc() -> datetime:
@@ -31,13 +36,71 @@ def today_in_tz(tz_name: str, now: datetime | None = None) -> str:
     return current.strftime("%Y-%m-%d")
 
 
-def compute_next_run(now: datetime, schedule_time: str) -> datetime:
-    """给定带时区的当前时间，计算下一次定时签到时间。"""
+def daily_jitter_minutes(
+    occurrence_date: str,
+    schedule_time: str,
+    jitter_minutes: int,
+    jitter_seed: str,
+) -> int:
+    """把 (种子, 日期, 设定时间, 波动范围) 稳定散列到 [-N, +N] 分钟。
+
+    同一天内结果固定：服务重启、刷新页面都不会改变当天偏移。
+    """
+    if jitter_minutes <= 0:
+        return 0
+    raw = f"{jitter_seed}|{occurrence_date}|{schedule_time}|{jitter_minutes}".encode("utf-8")
+    digest = hashlib.sha256(raw).digest()
+    span = 2 * jitter_minutes + 1
+    return int.from_bytes(digest[:8], "big") % span - jitter_minutes
+
+
+def jittered_occurrence(
+    occurrence_day: date,
+    schedule_time: str,
+    tz: tzinfo | None,
+    *,
+    jitter_minutes: int = 0,
+    jitter_seed: str = "",
+) -> datetime:
+    """某一天（基准时间所在自然日）实际触发的带时区时间 = HH:MM + 当日随机偏移。"""
     hour, minute = parse_hhmm(schedule_time)
-    candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if candidate <= now:
-        candidate = candidate + timedelta(days=1)
-    return candidate
+    base = datetime(
+        occurrence_day.year,
+        occurrence_day.month,
+        occurrence_day.day,
+        hour,
+        minute,
+        tzinfo=tz,
+    )
+    offset = daily_jitter_minutes(
+        occurrence_day.isoformat(), schedule_time, jitter_minutes, jitter_seed
+    )
+    return base + timedelta(minutes=offset)
+
+
+def compute_next_run(
+    now: datetime,
+    schedule_time: str,
+    *,
+    jitter_minutes: int = 0,
+    jitter_seed: str = "",
+) -> datetime:
+    """给定带时区的当前时间，计算下一次定时签到（含随机波动）的实际时间。"""
+    tz = now.tzinfo
+    # 偏移可能跨午夜，前后各多看一天
+    for day_offset in (-1, 0, 1, 2):
+        day = now.date() + timedelta(days=day_offset)
+        candidate = jittered_occurrence(
+            day,
+            schedule_time,
+            tz,
+            jitter_minutes=jitter_minutes,
+            jitter_seed=jitter_seed,
+        )
+        if candidate > now:
+            return candidate
+    # 理论上不可达：最多提前/延后 60 分钟，两天内必有下一场
+    raise ValueError(f"无法计算下一次定时时间：{schedule_time} ±{jitter_minutes} 分钟")
 
 
 def format_bytes(num_bytes: int | float | None) -> str:

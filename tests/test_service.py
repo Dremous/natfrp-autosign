@@ -1,3 +1,5 @@
+from datetime import datetime
+
 import httpx
 
 from app.captcha_gateway import GatewaySolution
@@ -333,3 +335,31 @@ def test_update_account_requires_username_and_resets_stats(tmp_path) -> None:
     updated = service.update_account(account["id"], {"password": "pw-b"})
     assert box.decrypt(db.get_account(account["id"])["password_enc"]) == "pw-b"
     assert updated["username"] == "user-b"
+
+
+def test_schedule_info_jitter_seed_and_range(tmp_path) -> None:
+    site = FakeNatfrpSite()
+    service, db, box, gateway = build_service(tmp_path, site)
+
+    saved = service.update_settings({"schedule_time": "08:30", "schedule_jitter_minutes": 15})
+    assert saved["schedule_jitter_minutes"] == 15
+    assert "schedule_jitter_seed" not in saved
+
+    info = service.schedule_info()
+    assert info["jitter_minutes"] == 15
+    next_run = datetime.fromisoformat(info["next_run_at"])
+    base = next_run.replace(hour=8, minute=30, second=0, microsecond=0)
+    assert abs((next_run - base).total_seconds()) <= 15 * 60 + 1
+
+    # 首次访问后生成安装级种子并持久化；再次计算同一天偏移稳定
+    raw = db.get_settings()
+    seed = raw.get("schedule_jitter_seed", "")
+    assert len(seed) == 16
+    assert service.schedule_info()["next_run_at"] == info["next_run_at"]
+    assert db.get_settings()["schedule_jitter_seed"] == seed
+
+    # 关闭波动（0）后恢复准点
+    saved = service.update_settings({"schedule_jitter_minutes": 0})
+    assert saved["schedule_jitter_minutes"] == 0
+    next_plain = datetime.fromisoformat(service.schedule_info()["next_run_at"])
+    assert (next_plain.hour, next_plain.minute, next_plain.second) == (8, 30, 0)

@@ -1,13 +1,15 @@
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from app.timeutil import (
     compute_next_run,
+    daily_jitter_minutes,
     extract_reward,
     format_bytes,
     format_gib,
+    jittered_occurrence,
     parse_hhmm,
 )
 
@@ -35,6 +37,77 @@ def test_compute_next_run() -> None:
 
     now_late = datetime(2026, 12, 25, 9, 0, 0, tzinfo=TZ)
     assert compute_next_run(now_late, "08:30") == datetime(2026, 12, 26, 8, 30, tzinfo=TZ)
+
+
+def test_jitter_zero_matches_plain_time() -> None:
+    assert daily_jitter_minutes("2026-12-25", "08:30", 0, "seed") == 0
+    assert jittered_occurrence(
+        date(2026, 12, 25), "08:30", TZ, jitter_minutes=0, jitter_seed="seed"
+    ) == datetime(2026, 12, 25, 8, 30, tzinfo=TZ)
+
+
+def test_daily_jitter_is_bounded_and_stable() -> None:
+    first = daily_jitter_minutes("2026-12-25", "08:30", 10, "seed-1")
+    assert first == daily_jitter_minutes("2026-12-25", "08:30", 10, "seed-1")
+    assert -10 <= first <= 10
+
+    offsets = {
+        daily_jitter_minutes(f"2026-12-{day:02d}", "08:30", 10, "seed-1")
+        for day in range(1, 21)
+    }
+    assert all(-10 <= value <= 10 for value in offsets)
+    assert len(offsets) > 1  # 不同日期偏移不同，不会每天落在同一分钟
+
+    seed_offsets = {
+        daily_jitter_minutes("2026-12-25", "08:30", 10, f"seed-{i}")
+        for i in range(30)
+    }
+    assert len(seed_offsets) > 1
+
+
+def test_compute_next_run_with_jitter_uses_actual_time() -> None:
+    target = jittered_occurrence(
+        date(2026, 12, 25), "08:30", TZ, jitter_minutes=15, jitter_seed="seed"
+    )
+    assert datetime(2026, 12, 25, 8, 15, tzinfo=TZ) <= target <= datetime(2026, 12, 25, 8, 45, tzinfo=TZ)
+
+    assert (
+        compute_next_run(
+            target - timedelta(seconds=1),
+            "08:30",
+            jitter_minutes=15,
+            jitter_seed="seed",
+        )
+        == target
+    )
+    next_target = jittered_occurrence(
+        date(2026, 12, 26), "08:30", TZ, jitter_minutes=15, jitter_seed="seed"
+    )
+    assert (
+        compute_next_run(target, "08:30", jitter_minutes=15, jitter_seed="seed")
+        == next_target
+    )
+
+
+def test_compute_next_run_with_jitter_across_midnight() -> None:
+    seed = next(
+        s
+        for s in (f"seed-{i}" for i in range(500))
+        if daily_jitter_minutes("2026-12-26", "00:05", 10, s) < 0
+    )
+    target = jittered_occurrence(
+        date(2026, 12, 26), "00:05", TZ, jitter_minutes=10, jitter_seed=seed
+    )
+    assert target.date() == date(2026, 12, 25)
+    assert (
+        compute_next_run(
+            target - timedelta(minutes=1),
+            "00:05",
+            jitter_minutes=10,
+            jitter_seed=seed,
+        )
+        == target
+    )
 
 
 def test_format_bytes() -> None:

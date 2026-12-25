@@ -64,6 +64,7 @@ def test_auth_required_and_login_flow(app_client) -> None:
     assert data["auth_required"] is True
     assert data["summary"]["accounts"] == 0
     assert data["schedule"]["time"] == "08:30"
+    assert data["schedule"]["jitter_minutes"] == 10
     assert data["gateway_configured"] is False
 
     assert client.post("/api/auth/logout").status_code == 200
@@ -158,6 +159,7 @@ def test_settings_validation_and_secret_storage(app_client) -> None:
             "gateway_url": "192.168.1.10:8000",
             "gateway_api_key": "gw-key-secret",
             "schedule_time": "09:15",
+            "schedule_jitter_minutes": 20,
             "timezone": "Asia/Shanghai",
             "max_attempts": 4,
             "retry_delay_sec": 15,
@@ -172,6 +174,7 @@ def test_settings_validation_and_secret_storage(app_client) -> None:
     assert "gateway_api_key" not in data
     assert "gateway_api_key_enc" not in data
     assert data["schedule_time"] == "09:15"
+    assert data["schedule_jitter_minutes"] == 20
     assert data["max_attempts"] == 4
     assert data["catch_up"] is False
     assert data["gateway_timeout"] == 90
@@ -193,6 +196,8 @@ def test_settings_validation_and_secret_storage(app_client) -> None:
 
     # 非法参数
     assert client.put("/api/settings", json={"schedule_time": "25:99"}).status_code == 400
+    assert client.put("/api/settings", json={"schedule_jitter_minutes": -1}).status_code == 400
+    assert client.put("/api/settings", json={"schedule_jitter_minutes": 61}).status_code == 400
     assert client.put("/api/settings", json={"max_attempts": 99}).status_code == 400
     assert client.put("/api/settings", json={"timezone": "Mars/Olympus"}).status_code == 400
     assert client.put("/api/settings", json={"gateway_url": "ftp://bad"}).status_code == 400

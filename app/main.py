@@ -53,6 +53,7 @@ class SettingsPayload(BaseModel):
     gateway_api_key: str | None = None
     clear_gateway_api_key: bool = False
     schedule_time: str | None = None
+    schedule_jitter_minutes: int | None = None
     timezone: str | None = None
     max_attempts: int | None = None
     retry_delay_sec: int | None = None

@@ -311,7 +311,10 @@
     $('#stat-signed-sub').textContent = summary.today ? `日期 ${summary.today}` : '';
 
     const schedule = overview.schedule || {};
-    $('#stat-next-time').textContent = schedule.time ? `每天 ${schedule.time}` : '–';
+    const jitter = Number(schedule.jitter_minutes || 0);
+    $('#stat-next-time').textContent = schedule.time
+      ? (jitter > 0 ? `每天 ${schedule.time}（±${jitter} 分钟）` : `每天 ${schedule.time}`)
+      : '–';
     $('#stat-gateway').textContent = overview.gateway_configured ? '已配置' : '未配置';
     $('#stat-gateway-sub').textContent = overview.gateway_configured ? '打码服务地址已保存' : '请前往设置填写地址';
     updateCountdown();
@@ -684,6 +687,7 @@
     $('#gateway-key-state').textContent = s.gateway_api_key_set ? '当前已保存 API Key（不会回显）' : '当前未保存 API Key';
     $('#set-gateway-clear').checked = false;
     $('#set-schedule').value = s.schedule_time || '08:30';
+    $('#set-jitter').value = s.schedule_jitter_minutes != null ? s.schedule_jitter_minutes : 10;
     $('#set-timezone').value = s.timezone || 'Asia/Shanghai';
     $('#set-catchup').checked = !!s.catch_up;
     $('#set-attempts').value = s.max_attempts != null ? s.max_attempts : 3;
@@ -699,6 +703,7 @@
     const payload = {
       gateway_url: $('#set-gateway-url').value.trim(),
       schedule_time: $('#set-schedule').value.trim(),
+      schedule_jitter_minutes: Number($('#set-jitter').value),
       timezone: $('#set-timezone').value.trim(),
       max_attempts: Number($('#set-attempts').value),
       retry_delay_sec: Number($('#set-delay').value),

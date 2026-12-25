@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import secrets
 import threading
 import time
 from dataclasses import dataclass
@@ -28,6 +29,8 @@ from .natfrp import NatfrpClient, default_client, parse_sign_status
 from .security import SecretBox
 from .storage import Database
 from .timeutil import (
+    DEFAULT_JITTER_MINUTES,
+    MAX_JITTER_MINUTES,
     compute_next_run,
     extract_reward,
     format_bytes,
@@ -50,6 +53,8 @@ class RuntimeSettings:
     gateway_url: str
     gateway_api_key: str
     schedule_time: str
+    schedule_jitter_minutes: int
+    schedule_jitter_seed: str
     timezone: str
     max_attempts: int
     retry_delay_sec: int
@@ -109,6 +114,7 @@ class CheckinService:
         self._sleep = sleep_fn or time.sleep
         self._account_delay_sec = account_delay_sec
         self._guard = threading.Lock()
+        self._seed_lock = threading.Lock()
         self._account_locks: dict[int, threading.Lock] = {}
 
     # ── 日志 ─────────────────────────────────────────────────
@@ -124,6 +130,12 @@ class CheckinService:
             gateway_url=(raw.get("gateway_url") or "").strip(),
             gateway_api_key=self.box.decrypt(raw.get("gateway_api_key_enc") or ""),
             schedule_time=(raw.get("schedule_time") or "08:30").strip() or "08:30",
+            schedule_jitter_minutes=_clamp(
+                _to_int(raw.get("schedule_jitter_minutes"), DEFAULT_JITTER_MINUTES),
+                0,
+                MAX_JITTER_MINUTES,
+            ),
+            schedule_jitter_seed=(raw.get("schedule_jitter_seed") or "").strip(),
             timezone=(raw.get("timezone") or "Asia/Shanghai").strip() or "Asia/Shanghai",
             max_attempts=_clamp(_to_int(raw.get("max_attempts"), 3), 1, 10),
             retry_delay_sec=_clamp(_to_int(raw.get("retry_delay_sec"), 10), 0, 600),
@@ -138,6 +150,7 @@ class CheckinService:
             "gateway_url": settings.gateway_url,
             "gateway_api_key_set": bool(settings.gateway_api_key),
             "schedule_time": settings.schedule_time,
+            "schedule_jitter_minutes": settings.schedule_jitter_minutes,
             "timezone": settings.timezone,
             "max_attempts": settings.max_attempts,
             "retry_delay_sec": settings.retry_delay_sec,
@@ -176,6 +189,14 @@ class CheckinService:
                 raise ValidationError(str(exc)) from exc
             updates["schedule_time"] = value
 
+        if payload.get("schedule_jitter_minutes") is not None:
+            value = _to_int(payload["schedule_jitter_minutes"], -1)
+            if not 0 <= value <= MAX_JITTER_MINUTES:
+                raise ValidationError(
+                    f"随机波动应在 0–{MAX_JITTER_MINUTES} 分钟之间"
+                )
+            updates["schedule_jitter_minutes"] = value
+
         if payload.get("timezone") is not None:
             value = str(payload["timezone"]).strip()
             try:
@@ -209,14 +230,34 @@ class CheckinService:
             self.db.set_settings(updates)
         return self.public_settings()
 
+    def resolve_jitter_seed(self, settings: RuntimeSettings) -> str:
+        """返回安装级随机种子（首次使用时生成并持久化）；关闭波动时返回空串。"""
+        if settings.schedule_jitter_minutes <= 0:
+            return ""
+        if settings.schedule_jitter_seed:
+            return settings.schedule_jitter_seed
+        with self._seed_lock:
+            seed = (self.db.get_settings().get("schedule_jitter_seed") or "").strip()
+            if not seed:
+                seed = secrets.token_hex(8)
+                self.db.set_settings({"schedule_jitter_seed": seed})
+            return seed
+
     def schedule_info(self) -> dict[str, Any]:
         settings = self.get_runtime_settings()
         now = datetime.now(ZoneInfo(settings.timezone))
-        next_run = compute_next_run(now, settings.schedule_time)
+        jitter_seed = self.resolve_jitter_seed(settings)
+        next_run = compute_next_run(
+            now,
+            settings.schedule_time,
+            jitter_minutes=settings.schedule_jitter_minutes,
+            jitter_seed=jitter_seed,
+        )
         return {
             "time": settings.schedule_time,
             "timezone": settings.timezone,
             "catch_up": settings.catch_up,
+            "jitter_minutes": settings.schedule_jitter_minutes,
             "next_run_at": next_run.isoformat(),
             "next_run_ts": int(next_run.timestamp()),
         }

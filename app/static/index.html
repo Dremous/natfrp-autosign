@@ -230,6 +230,11 @@
                 <small>24 小时制，默认 08:30</small>
               </label>
               <label class="field">
+                <span>随机分钟波动（±分钟）</span>
+                <input id="set-jitter" type="number" min="0" max="60" step="1" required />
+                <small>每天在设定时间前后随机浮动 ±N 分钟（0–60），填 0 表示准点触发</small>
+              </label>
+              <label class="field">
                 <span>时区</span>
                 <input id="set-timezone" type="text" list="tz-list" placeholder="Asia/Shanghai" required />
                 <datalist id="tz-list">
