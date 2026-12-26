@@ -8,6 +8,9 @@ from pathlib import Path
 
 from .storage import DEFAULT_RECORD_MAX_COUNT, DEFAULT_RECORD_RETENTION_DAYS
 
+ACCESS_LOG_MODES = ("errors", "all", "off")
+DEFAULT_ACCESS_LOG = "errors"
+
 
 def _env_flag(name: str, default: bool = False) -> bool:
     raw = os.getenv(name)
@@ -28,6 +31,15 @@ def _env_nonneg_int(name: str, default: int) -> int:
     return value if value >= 0 else default
 
 
+def _env_choice(name: str, default: str, choices: tuple[str, ...]) -> str:
+    """读取枚举类环境变量（忽略大小写与首尾空白），未设置或非法时回退默认值。"""
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    value = raw.strip().lower()
+    return value if value in choices else default
+
+
 @dataclass
 class AppConfig:
     data_dir: Path
@@ -37,6 +49,7 @@ class AppConfig:
     scheduler_enabled: bool = True
     record_retention_days: int = DEFAULT_RECORD_RETENTION_DAYS
     record_max_count: int = DEFAULT_RECORD_MAX_COUNT
+    access_log: str = DEFAULT_ACCESS_LOG
 
     @classmethod
     def from_env(cls) -> "AppConfig":
@@ -54,4 +67,5 @@ class AppConfig:
             record_max_count=_env_nonneg_int(
                 "RECORD_MAX_COUNT", DEFAULT_RECORD_MAX_COUNT
             ),
+            access_log=_env_choice("ACCESS_LOG", DEFAULT_ACCESS_LOG, ACCESS_LOG_MODES),
         )

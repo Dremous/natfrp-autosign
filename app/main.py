@@ -82,12 +82,47 @@ def _safe_equals(left: str, right: str) -> bool:
     return hmac.compare_digest(left.encode("utf-8"), right.encode("utf-8"))
 
 
+class AccessLogFilter(logging.Filter):
+    """过滤 uvicorn.access：errors 模式只保留 4xx/5xx 并静默 /api/health；off 全关。"""
+
+    def __init__(self, mode: str = "errors") -> None:
+        super().__init__("natfrp-access-log")
+        self.mode = mode
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if self.mode == "all":
+            return True
+        if self.mode == "off":
+            return False
+        args = record.args
+        # 标准 HTTP 访问日志参数：(client_addr, method, path, http_version, status_code)
+        if not isinstance(args, tuple) or len(args) < 5:
+            return True
+        path = str(args[2] or "")
+        status = args[4]
+        if path.startswith("/api/health"):
+            return False
+        return isinstance(status, int) and status >= 400
+
+
+def configure_access_log(mode: str) -> None:
+    """按 ACCESS_LOG 模式配置 uvicorn.access 过滤器（重复调用不会叠加）。"""
+    access_logger = logging.getLogger("uvicorn.access")
+    for existing in list(access_logger.filters):
+        if isinstance(existing, AccessLogFilter):
+            access_logger.removeFilter(existing)
+    if mode == "all":
+        return
+    access_logger.addFilter(AccessLogFilter(mode))
+
+
 def create_app(config: AppConfig | None = None) -> FastAPI:
     config = config or AppConfig.from_env()
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    configure_access_log(config.access_log)
 
     config.data_dir.mkdir(parents=True, exist_ok=True)
     box = SecretBox(config.data_dir / "secret.key")

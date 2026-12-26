@@ -108,6 +108,7 @@ docker compose up -d --build
 | `TZ` | `Asia/Shanghai` | 容器系统时区；定时逻辑以 WebUI 设置里的时区为准 |
 | `RECORD_RETENTION_DAYS` | `90` | 签到记录保留天数，早于该天数的记录会自动删除；`0` = 不按时间清理 |
 | `RECORD_MAX_COUNT` | `5000` | 签到记录最多保留条数，超出时删除最旧的记录；`0` = 不按数量清理。两项都为 `0` 时完全关闭自动清理 |
+| `ACCESS_LOG` | `errors` | 容器访问日志模式：`errors` 只记录 4xx/5xx 并静默 `/api/health` 与成功请求；`all` 保留 uvicorn 全部访问日志；`off` 关闭访问日志。应用自身的运行日志不受影响 |
 
 ## 设置项说明
 
@@ -135,6 +136,7 @@ docker compose up -d --build
 
 - 账号密码与 gateway API Key 落库前加密；任何 API 都不返回明文或密文；日志里不会出现密码与 API Key。
 - 签到记录自动清理：默认保留最近 **90 天**且最多 **5000 条**（`RECORD_RETENTION_DAYS` / `RECORD_MAX_COUNT` 可调，`0` 关闭对应维度）。服务启动时清理一次，运行中每写入 50 条新记录触发一次；清理只删除历史 `records` 行，不影响账号表里保存的最近状态/连续天数/流量统计。运行日志单独保留最近 2000 条（见上文规则）。
+- 容器 stdout 默认只记录 4xx/5xx 访问日志与业务运行日志（`ACCESS_LOG=errors`），不会因为 Docker 健康检查每 30 秒请求 `/api/health` 或 WebUI 轮询接口而刷屏；`docker-compose*.yml` 已配置 `json-file` 日志轮转（单文件 10 MB、最多 3 个）。
 - 备份/迁移：复制整个 `/app/data` 卷即可；**丢失 `secret.key` 后已保存的密码和 Key 无法解密，只能重新填写**。
 - 容器内以 `uid 10001` 的非 root 用户运行。若改用宿主机目录 bind mount，请先 `chown -R 10001:10001 ./data`。
 - 建议放在内网或 HTTPS 反向代理之后；公网暴露时务必设置强 `ADMIN_PASSWORD` 并开启 `COOKIE_SECURE=1`。
