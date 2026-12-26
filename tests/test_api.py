@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 from app.config import AppConfig
 from app.main import create_app
+from app.timeutil import now_iso
 
 
 @pytest.fixture
@@ -455,3 +456,126 @@ def test_records_and_logs_filters(app_client) -> None:
     warn_logs = client.get("/api/logs", params={"level": "WARN"}).json()["items"]
     assert len(warn_logs) == 1
     assert warn_logs[0]["message"] == "retry later"
+
+
+def test_record_cleanup_config_env(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv("RECORD_RETENTION_DAYS", raising=False)
+    monkeypatch.delenv("RECORD_MAX_COUNT", raising=False)
+    config = AppConfig.from_env()
+    assert config.record_retention_days == 90
+    assert config.record_max_count == 5000
+
+    monkeypatch.setenv("RECORD_RETENTION_DAYS", "0")
+    monkeypatch.setenv("RECORD_MAX_COUNT", "123")
+    config = AppConfig.from_env()
+    assert config.record_retention_days == 0
+    assert config.record_max_count == 123
+
+    monkeypatch.setenv("RECORD_RETENTION_DAYS", "-5")
+    monkeypatch.setenv("RECORD_MAX_COUNT", "abc")
+    config = AppConfig.from_env()
+    assert config.record_retention_days == 90
+    assert config.record_max_count == 5000
+
+
+def test_records_cleanup_on_startup(tmp_path) -> None:
+    data_dir = tmp_path / "data"
+
+    def add(db, started_at: str):
+        return db.add_record(
+            account_id=1,
+            account_name="tester",
+            started_at=started_at,
+            finished_at=started_at,
+            duration_ms=1000,
+            trigger="schedule",
+            status="success",
+            message="ok",
+        )
+
+    app1 = create_app(
+        AppConfig(
+            data_dir=data_dir,
+            admin_password="admin-secret",
+            scheduler_enabled=False,
+        )
+    )
+    old_id = add(app1.state.db, "2020-01-01T00:00:00+00:00")
+    fresh_id = add(app1.state.db, now_iso())
+    app1.state.db.close()
+
+    # 两项都设为 0：关闭自动清理，记录全部保留
+    app_keep = create_app(
+        AppConfig(
+            data_dir=data_dir,
+            admin_password="admin-secret",
+            scheduler_enabled=False,
+            record_retention_days=0,
+            record_max_count=0,
+        )
+    )
+    assert app_keep.state.db.list_records(limit=10)[1] == 2
+    app_keep.state.db.close()
+
+    # 启动时按 30 天保留清理超期记录
+    app2 = create_app(
+        AppConfig(
+            data_dir=data_dir,
+            admin_password="admin-secret",
+            scheduler_enabled=False,
+            record_retention_days=30,
+            record_max_count=0,
+        )
+    )
+    with TestClient(app2) as client:
+        login(client)
+        data = client.get("/api/records").json()
+        assert data["total"] == 1
+        assert data["items"][0]["id"] == fresh_id
+        assert app2.state.db.get_record(old_id) is None
+        overview = client.get("/api/overview").json()
+        assert overview["records_total"] == 1
+
+
+def test_records_cleanup_on_startup_by_max_count(tmp_path) -> None:
+    data_dir = tmp_path / "data"
+    app1 = create_app(
+        AppConfig(
+            data_dir=data_dir,
+            admin_password="admin-secret",
+            scheduler_enabled=False,
+            record_retention_days=0,
+            record_max_count=0,
+        )
+    )
+    ids = []
+    for i in range(4):
+        ids.append(
+            app1.state.db.add_record(
+                account_id=1,
+                account_name="tester",
+                started_at=f"2026-12-2{i}T00:00:00+00:00",
+                finished_at=f"2026-12-2{i}T00:00:01+00:00",
+                duration_ms=1000,
+                trigger="schedule",
+                status="success",
+                message="ok",
+            )
+        )
+    app1.state.db.close()
+
+    app2 = create_app(
+        AppConfig(
+            data_dir=data_dir,
+            admin_password="admin-secret",
+            scheduler_enabled=False,
+            record_retention_days=0,
+            record_max_count=2,
+        )
+    )
+    with TestClient(app2) as client:
+        login(client)
+        data = client.get("/api/records").json()
+        assert data["total"] == 2
+        assert sorted(item["id"] for item in data["items"]) == ids[-2:]

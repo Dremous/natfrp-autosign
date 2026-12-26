@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
 
-from .timeutil import now_iso
+from .timeutil import now_iso, now_utc
 
 
 def _like_pattern(keyword: str) -> str:
@@ -84,11 +85,24 @@ ACCOUNT_COLUMNS = {
 
 MAX_LOGS = 2000
 
+# 签到记录自动清理：默认保留 90 天、最多 5000 条；每写入 50 条触发一次
+DEFAULT_RECORD_RETENTION_DAYS = 90
+DEFAULT_RECORD_MAX_COUNT = 5000
+RECORD_CLEANUP_EVERY = 50
+
 
 class Database:
-    def __init__(self, path: Path) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        record_retention_days: int = DEFAULT_RECORD_RETENTION_DAYS,
+        record_max_count: int = DEFAULT_RECORD_MAX_COUNT,
+    ) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.record_retention_days = max(0, int(record_retention_days))
+        self.record_max_count = max(0, int(record_max_count))
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
@@ -199,7 +213,52 @@ class Database:
                 sign_total,
             ),
         )
-        return int(cursor.lastrowid)
+        record_id = int(cursor.lastrowid)
+        if record_id % RECORD_CLEANUP_EVERY == 0:
+            self.cleanup_records()
+        return record_id
+
+    def cleanup_records(
+        self,
+        retention_days: int | None = None,
+        max_count: int | None = None,
+        *,
+        now: datetime | None = None,
+    ) -> int:
+        """按保留天数与最大条数清理历史签到记录，返回删除条数。
+
+        任一参数为 0 表示关闭该维度，两者均为 0 时不清理；now 仅供测试注入。
+        """
+        days = (
+            self.record_retention_days
+            if retention_days is None
+            else max(0, int(retention_days))
+        )
+        limit = (
+            self.record_max_count if max_count is None else max(0, int(max_count))
+        )
+        if days <= 0 and limit <= 0:
+            return 0
+        removed = 0
+        with self._lock:
+            if days > 0:
+                cutoff = ((now or now_utc()) - timedelta(days=days)).isoformat(
+                    timespec="seconds"
+                )
+                cursor = self._conn.execute(
+                    "DELETE FROM records WHERE started_at < ?", (cutoff,)
+                )
+                removed += max(0, cursor.rowcount)
+            if limit > 0:
+                cursor = self._conn.execute(
+                    "DELETE FROM records WHERE id NOT IN "
+                    "(SELECT id FROM records ORDER BY id DESC LIMIT ?)",
+                    (limit,),
+                )
+                removed += max(0, cursor.rowcount)
+            if removed:
+                self._conn.commit()
+        return removed
 
     def get_record(self, record_id: int) -> dict[str, Any] | None:
         with self._lock:

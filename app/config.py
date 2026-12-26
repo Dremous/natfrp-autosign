@@ -6,12 +6,26 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from .storage import DEFAULT_RECORD_MAX_COUNT, DEFAULT_RECORD_RETENTION_DAYS
+
 
 def _env_flag(name: str, default: bool = False) -> bool:
     raw = os.getenv(name)
     if raw is None or raw.strip() == "":
         return default
     return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _env_nonneg_int(name: str, default: int) -> int:
+    """读取非负整数环境变量；未设置、非法或负数时回退默认值，0 原样保留。"""
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        return default
+    return value if value >= 0 else default
 
 
 @dataclass
@@ -21,6 +35,8 @@ class AppConfig:
     admin_password: str = ""
     cookie_secure: bool = False
     scheduler_enabled: bool = True
+    record_retention_days: int = DEFAULT_RECORD_RETENTION_DAYS
+    record_max_count: int = DEFAULT_RECORD_MAX_COUNT
 
     @classmethod
     def from_env(cls) -> "AppConfig":
@@ -32,4 +48,10 @@ class AppConfig:
             admin_password=os.getenv("ADMIN_PASSWORD", ""),
             cookie_secure=_env_flag("COOKIE_SECURE", False),
             scheduler_enabled=_env_flag("SCHEDULER_ENABLED", True),
+            record_retention_days=_env_nonneg_int(
+                "RECORD_RETENTION_DAYS", DEFAULT_RECORD_RETENTION_DAYS
+            ),
+            record_max_count=_env_nonneg_int(
+                "RECORD_MAX_COUNT", DEFAULT_RECORD_MAX_COUNT
+            ),
         )

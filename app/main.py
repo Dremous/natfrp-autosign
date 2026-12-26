@@ -92,7 +92,16 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     config.data_dir.mkdir(parents=True, exist_ok=True)
     box = SecretBox(config.data_dir / "secret.key")
     signer = SessionSigner(config.data_dir / "session.key")
-    db = Database(config.data_dir / "natfrp-autosign.db")
+    db = Database(
+        config.data_dir / "natfrp-autosign.db",
+        record_retention_days=config.record_retention_days,
+        record_max_count=config.record_max_count,
+    )
+    removed_records = db.cleanup_records()
+    if removed_records:
+        logging.getLogger(__name__).info(
+            "启动清理：已删除 %d 条历史签到记录", removed_records
+        )
     service = CheckinService(db, box, config)
     scheduler = Scheduler(service, db, config) if config.scheduler_enabled else None
 

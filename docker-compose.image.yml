@@ -11,6 +11,10 @@ services:
       # 留空则不启用 WebUI 登录（仅建议内网使用）
       ADMIN_PASSWORD: ${ADMIN_PASSWORD-changeme}
       COOKIE_SECURE: ${COOKIE_SECURE:-0}
+      # 签到记录保留天数（默认 90；0 = 不按时间清理）
+      RECORD_RETENTION_DAYS: ${RECORD_RETENTION_DAYS:-90}
+      # 签到记录最多保留条数（默认 5000；0 = 不按数量清理；两项都为 0 则关闭自动清理）
+      RECORD_MAX_COUNT: ${RECORD_MAX_COUNT:-5000}
     volumes:
       - natfrp-autosign-data:/app/data
     healthcheck:
