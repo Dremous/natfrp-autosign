@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-label="natfrp-autosign — SakuraFrp 每日自动签到">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a0f1e"/>
+      <stop offset="0.55" stop-color="#111a30"/>
+      <stop offset="1" stop-color="#1a1544"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6b96ff"/>
+      <stop offset="1" stop-color="#8b6dff"/>
+    </linearGradient>
+    <radialGradient id="glow1" cx="0.16" cy="0.08" r="0.72">
+      <stop offset="0" stop-color="#6b96ff" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#6b96ff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="0.9" cy="0.92" r="0.68">
+      <stop offset="0" stop-color="#8b6dff" stop-opacity="0.32"/>
+      <stop offset="1" stop-color="#8b6dff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect x="1" y="1" width="1278" height="318" rx="28" fill="url(#bg)" stroke="#233356" stroke-width="2"/>
+  <rect x="1" y="1" width="1278" height="318" rx="28" fill="url(#glow1)"/>
+  <rect x="1" y="1" width="1278" height="318" rx="28" fill="url(#glow2)"/>
+
+  <!-- 品牌标志 -->
+  <g>
+    <rect x="96" y="104" width="112" height="112" rx="30" fill="url(#accent)"/>
+    <rect x="96.75" y="104.75" width="110.5" height="110.5" rx="29.25" fill="none" stroke="#ffffff" stroke-opacity="0.2" stroke-width="1.5"/>
+    <text x="152" y="182" text-anchor="middle" font-family="'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="66" font-weight="800" fill="#ffffff">N</text>
+  </g>
+
+  <!-- 标题与副标题 -->
+  <text x="244" y="162" font-family="'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="54" font-weight="800" fill="#e9effc" letter-spacing="-0.5">natfrp-autosign</text>
+  <text x="246" y="206" font-family="'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="22" fill="#9fb0cf">SakuraFrp 每日自动签到 · Docker 常驻 + 原生 WebUI</text>
+
+  <!-- 特性标签 -->
+  <g font-family="'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="600" fill="#c9d6f2" text-anchor="middle">
+    <rect x="246" y="240" width="108" height="36" rx="18" fill="#17233f" stroke="#2b3f6b"/>
+    <text x="300" y="263">Docker 部署</text>
+    <rect x="366" y="240" width="136" height="36" rx="18" fill="#17233f" stroke="#2b3f6b"/>
+    <text x="434" y="263">多账号定时签到</text>
+    <rect x="514" y="240" width="122" height="36" rx="18" fill="#17233f" stroke="#2b3f6b"/>
+    <text x="575" y="263">随机分钟波动</text>
+    <rect x="648" y="240" width="104" height="36" rx="18" fill="#17233f" stroke="#2b3f6b"/>
+    <text x="700" y="263">PWA WebUI</text>
+  </g>
+
+  <!-- 右侧示意卡片 -->
+  <g transform="translate(880 70)" font-family="'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">
+    <rect width="320" height="180" rx="22" fill="#0c1529" fill-opacity="0.92" stroke="#2b3f6b"/>
+    <circle cx="34" cy="34" r="15" fill="url(#accent)"/>
+    <text x="34" y="39" text-anchor="middle" font-size="16" font-weight="800" fill="#ffffff">N</text>
+    <text x="60" y="33" font-size="16" font-weight="700" fill="#e9effc">NatFrp 自动签到</text>
+    <text x="60" y="52" font-size="11.5" fill="#8fa0c2">SakuraFrp daily check-in</text>
+    <circle cx="294" cy="34" r="5" fill="#34d6a4"/>
+    <line x1="22" y1="74" x2="298" y2="74" stroke="#1f2f52" stroke-width="1.5"/>
+
+    <rect x="22" y="90" width="86" height="72" rx="12" fill="#17233f"/>
+    <text x="65" y="112" text-anchor="middle" font-size="11" fill="#8fa0c2">今日已签</text>
+    <text x="65" y="143" text-anchor="middle" font-size="20" font-weight="700" fill="#34d6a4">3 / 3</text>
+
+    <rect x="120" y="90" width="86" height="72" rx="12" fill="#17233f"/>
+    <text x="163" y="112" text-anchor="middle" font-size="11" fill="#8fa0c2">连续签到</text>
+    <text x="163" y="143" text-anchor="middle" font-size="20" font-weight="700" fill="#e9effc">12 天</text>
+
+    <rect x="218" y="90" width="86" height="72" rx="12" fill="#17233f"/>
+    <text x="261" y="112" text-anchor="middle" font-size="11" fill="#8fa0c2">下次触发</text>
+    <text x="261" y="143" text-anchor="middle" font-size="18" font-weight="700" fill="#7fb0ff">08:34</text>
+  </g>
+</svg>

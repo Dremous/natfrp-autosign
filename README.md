@@ -1,13 +1,43 @@
-# natfrp-autosign
+<div align="center">
+  <img src="docs/banner.svg" alt="natfrp-autosign — SakuraFrp 每日自动签到" width="100%" />
+</div>
 
-SakuraFrp（[natfrp.com](https://www.natfrp.com/user/)）每日自动签到服务：**Docker 常驻部署 + WebUI 管理界面**，纯 HTTP 完成登录与签到，验证码交给自建 [captcha-gateway](https://github.com/Dremous/captcha-gateway) 识别。
+<div align="center">
 
-- 镜像：`ghcr.io/dremous/natfrp-autosign:latest`（`main`、`sha-xxxx` 标签同步提供）
-- 不需要浏览器，不需要大模型 API Key，资源占用极低
-- 支持多账号、每日定时（可叠加随机分钟波动）、错过补签、失败自动换题重试
-- 账号密码与打码服务 API Key 全部加密存储，日志不落敏感信息
+**SakuraFrp 每日自动签到 · Docker 常驻 + 原生 WebUI**
 
-## 功能
+[![CI](https://github.com/Dremous/natfrp-autosign/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Dremous/natfrp-autosign/actions/workflows/ci.yml)
+[![Docker](https://github.com/Dremous/natfrp-autosign/actions/workflows/docker.yml/badge.svg?branch=main)](https://github.com/Dremous/natfrp-autosign/actions/workflows/docker.yml)
+[![GHCR](https://img.shields.io/badge/GHCR-ghcr.io%2Fdremous%2Fnatfrp--autosign-6b96ff?logo=docker&logoColor=white)](https://github.com/Dremous/natfrp-autosign/pkgs/container/natfrp-autosign)
+[![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![License](https://img.shields.io/badge/License-MIT-34d6a4)](LICENSE)
+
+</div>
+
+> 为 [SakuraFrp（natfrp.com）](https://www.natfrp.com/user/) 打造的每日自动签到服务：**Docker 常驻部署 + WebUI 管理界面**，纯 HTTP 完成登录与签到，验证码交给自建 [captcha-gateway](https://github.com/Dremous/captcha-gateway) 识别。
+
+- 🐳 **Docker 常驻**：镜像 `ghcr.io/dremous/natfrp-autosign:latest`，`main`、`sha-xxxx` 标签同步提供
+- 🔐 **隐私友好**：不需要浏览器、不需要大模型 API Key，资源占用极低；账号密码与打码服务 API Key 全部加密存储，日志不落敏感信息
+- 👥 **多账号 & 稳定重试**：每日定时（可叠加随机分钟波动）、错过补签、失败自动换题重试
+- 📱 **现代 WebUI**：原生零构建、深浅色主题、手机端卡片化、支持添加到主屏幕（PWA）
+
+## 目录
+
+- [功能特性](#功能特性)
+- [工作原理](#工作原理)
+- [快速开始](#快速开始)
+- [环境变量](#环境变量)
+- [设置项说明](#设置项说明)
+- [数据与安全](#数据与安全)
+- [日志与错误对照](#日志与错误对照)
+- [本地开发](#本地开发)
+- [目录结构](#目录结构)
+- [CI 与镜像](#ci-与镜像)
+- [相关项目](#相关项目)
+- [致谢与免责声明](#致谢与免责声明)
+- [License](#license)
+
+## 功能特性
 
 | 模块 | 说明 |
 | --- | --- |
@@ -19,27 +49,28 @@ SakuraFrp（[natfrp.com](https://www.natfrp.com/user/)）每日自动签到服�
 | WebUI 登录 | 通过 `ADMIN_PASSWORD` 开启；登录失败 5 次/IP 限速 5 分钟；登录页支持显示/隐藏密码 |
 | 界面体验 | 深色/浅色主题（首次跟随系统，可手动切换并记住）；手机端表格自动转为卡片、工具栏全宽、触控尺寸优化；支持添加到主屏幕（PWA manifest + Service Worker 离线兜底页）；骨架屏、内联错误条重试、键盘焦点样式与 `prefers-reduced-motion` 适配 |
 | 静态资源版本 | 首页按静态目录内容哈希注入 `?v=`，静态文件 `Cache-Control: no-cache`，更新镜像后不会残留旧版 JS/CSS |
+| 数据维护 | 签到记录自动清理（默认保留 90 天、最多 5000 条）；运行日志保留最近 2000 条；容器访问日志默认只记 4xx/5xx，不被健康检查与轮询刷屏 |
 
 ## 工作原理
 
 ```text
-                    ┌──────────────┐
-  WebUI / 调度器 ──►│ CheckinService│──► captcha-gateway GET /solve?version=3&gt=..&challenge=..
-                    └──────┬───────┘        （返回 challenge + validate）
-                           │
-   1. GET  natfrp.com/cgi/user/login → 302 → openid.13a.com/oauth/authorize → openid.13a.com/login
-   2. GET  openid.13a.com/cgi/captcha?login            取登录验证码 gt/challenge
-   3. POST openid.13a.com/cgi/password/login           带 geetest 参数提交登录
-   4. GET  openid.13a.com/redirect → natfrp.com/cgi/user/login?code=.. → /user/login?success
-   5. GET  natfrp.com/cgi/v4/user/info                 读取 sign.signed
-   6. GET  natfrp.com/cgi/v4/user/sign?gt              取签到验证码 gt/challenge
-   7. POST natfrp.com/cgi/v4/user/sign                 提交签到
-   8. GET  natfrp.com/cgi/v4/user/info                 复查 sign.signed，确认真实生效
+  WebUI / 调度器 ──► CheckinService ──► captcha-gateway
+                       │                 GET /solve（version=3，gt + challenge）
+                       │                 ◄── 返回 challenge + validate
+                       ▼
+  1. GET  natfrp.com/cgi/user/login → 302 → openid.13a.com/oauth/authorize → openid.13a.com/login
+  2. GET  openid.13a.com/cgi/captcha?login            取登录验证码 gt/challenge
+  3. POST openid.13a.com/cgi/password/login           带 geetest 参数提交登录
+  4. GET  openid.13a.com/redirect → natfrp.com/cgi/user/login?code=.. → /user/login?success
+  5. GET  natfrp.com/cgi/v4/user/info                 读取 sign.signed
+  6. GET  natfrp.com/cgi/v4/user/sign?gt              取签到验证码 gt/challenge
+  7. POST natfrp.com/cgi/v4/user/sign                 提交签到
+  8. GET  natfrp.com/cgi/v4/user/info                 复查 sign.signed，确认真实生效
 ```
 
 - 登录、签到两次极验 v3 都只需 `gt` + `challenge`，由 captcha-gateway 用 gtlv + 九宫格求解器完成识别，拿到 `validate` 直接提交。
 - 极验登录验证码对低风险会话会直接返回 `result="success"` + `validate`（免识别直接通过），新版 captcha-gateway 会直接回传该 `validate`；若降级为 `space`（3D 空间点选）等暂不支持的题型，签到服务会自动重新取一张登录验证码重试（单次尝试最多 4 张）。
-- 签到接口返回的文字（如“运气不错，获得 1.6 GiB 流量。”）仅作为奖励展示，**成功与否以复查 `sign.signed` 为准**；未生效会自动换验证码重试。
+- 签到接口返回的文字（如“运气不错，获得 1.6 GiB 流量。”）仅作为奖励展示；**成功与否以复查 `sign.signed` 为准**，未生效会自动换验证码重试。
 - 触发 natfrp 风控（如“操作频繁, 请 24 小时后重试”）或密码错误属于不可重试错误，会立即停止，避免加重风控。
 
 ## 快速开始
@@ -48,8 +79,11 @@ SakuraFrp（[natfrp.com](https://www.natfrp.com/user/)）每日自动签到服�
 
 先部署 [Dremous/captcha-gateway](https://github.com/Dremous/captcha-gateway)，记下它的访问地址和 API Key（对应 gateway 的 `API_KEY` 环境变量）。
 
-- 如果 captcha-gateway 跑在同一台 Docker 主机上：**不要填 `127.0.0.1`**（那指向 natfrp-autosign 容器自己）。请填宿主机局域网 IP（如 `http://192.168.1.10:8000`），或把两个容器放进同一个 Docker 网络后用服务名（如 `http://captcha-gateway:8000`）。
-- 在设置页填 `http://192.168.1.10:8000` 或完整 `http://192.168.1.10:8000/solve` 都可以，服务会自动补全 `/solve`。
+> [!WARNING]
+> 如果 captcha-gateway 跑在同一台 Docker 主机上，**不要填 `127.0.0.1`**（那指向 natfrp-autosign 容器自己）。请填宿主机局域网 IP（如 `http://192.168.1.10:8000`），或把两个容器放进同一个 Docker 网络后用服务名（如 `http://captcha-gateway:8000`）。
+
+> [!TIP]
+> 在设置页填 `http://192.168.1.10:8000` 或完整 `http://192.168.1.10:8000/solve` 都可以，服务会自动补全 `/solve`。
 
 ### 2. 部署 natfrp-autosign
 
@@ -57,9 +91,13 @@ SakuraFrp（[natfrp.com](https://www.natfrp.com/user/)）每日自动签到服�
 
 ```bash
 mkdir -p natfrp-autosign && cd natfrp-autosign
-# 从仓库下载这两个文件：docker-compose.image.yml、.env.example
+
+# 下载镜像版 compose 文件与 .env 示例
+curl -fsSLO https://raw.githubusercontent.com/Dremous/natfrp-autosign/main/docker-compose.image.yml
+curl -fsSLO https://raw.githubusercontent.com/Dremous/natfrp-autosign/main/.env.example
 cp .env.example .env
 # 编辑 .env，把 ADMIN_PASSWORD 改成你自己的强密码
+
 docker compose -f docker-compose.image.yml up -d
 ```
 
@@ -74,7 +112,8 @@ docker run -d --name natfrp-autosign --restart unless-stopped \
   ghcr.io/dremous/natfrp-autosign:latest
 ```
 
-> 首次推送后 GHCR 包默认是 Private：可在 GitHub 仓库页面右侧 **Packages → natfrp-autosign → Package settings** 把可见性改为 Public；或者先 `docker login ghcr.io` 再拉取。
+> [!NOTE]
+> 首次推送后 GHCR 包默认是 Private：可在 GitHub 仓库页面右侧 **Packages → natfrp-autosign → Package settings** 把可见性改为 Public；或者先 `docker login ghcr.io` 再拉取。也可以把 `docker-compose.image.yml` 和 `.env.example` 手动下载到同一目录后再执行上面的命令。
 
 **方式 B：本地构建（开发 / 无外网 GHCR）**
 
@@ -135,11 +174,14 @@ docker compose up -d --build
 | `session.key` | WebUI 会话签名密钥，权限 0600 |
 
 - 账号密码与 gateway API Key 落库前加密；任何 API 都不返回明文或密文；日志里不会出现密码与 API Key。
-- 签到记录自动清理：默认保留最近 **90 天**且最多 **5000 条**（`RECORD_RETENTION_DAYS` / `RECORD_MAX_COUNT` 可调，`0` 关闭对应维度）。服务启动时清理一次，运行中每写入 50 条新记录触发一次；清理只删除历史 `records` 行，不影响账号表里保存的最近状态/连续天数/流量统计。运行日志单独保留最近 2000 条（见上文规则）。
+- 签到记录自动清理：默认保留最近 **90 天**且最多 **5000 条**（`RECORD_RETENTION_DAYS` / `RECORD_MAX_COUNT` 可调，`0` 关闭对应维度）。服务启动时清理一次，运行中每写入 50 条新记录触发一次；清理只删除历史 `records` 行，不影响账号表里保存的最近状态/连续天数/流量统计。运行日志单独保留最近 2000 条。
 - 容器 stdout 默认只记录 4xx/5xx 访问日志与业务运行日志（`ACCESS_LOG=errors`），不会因为 Docker 健康检查每 30 秒请求 `/api/health` 或 WebUI 轮询接口而刷屏；`docker-compose*.yml` 已配置 `json-file` 日志轮转（单文件 10 MB、最多 3 个）。
-- 备份/迁移：复制整个 `/app/data` 卷即可；**丢失 `secret.key` 后已保存的密码和 Key 无法解密，只能重新填写**。
-- 容器内以 `uid 10001` 的非 root 用户运行。若改用宿主机目录 bind mount，请先 `chown -R 10001:10001 ./data`。
-- 建议放在内网或 HTTPS 反向代理之后；公网暴露时务必设置强 `ADMIN_PASSWORD` 并开启 `COOKIE_SECURE=1`。
+- 备份/迁移：复制整个 `/app/data` 卷即可。
+
+> [!CAUTION]
+> **丢失 `secret.key` 后已保存的密码和 Key 无法解密，只能重新填写。**
+> 容器内以 `uid 10001` 的非 root 用户运行；若改用宿主机目录 bind mount，请先 `chown -R 10001:10001 ./data`。
+> 建议放在内网或 HTTPS 反向代理之后；公网暴露时务必设置强 `ADMIN_PASSWORD` 并开启 `COOKIE_SECURE=1`。
 
 ## 日志与错误对照
 
@@ -171,22 +213,28 @@ ADMIN_PASSWORD=admin uvicorn app.main:create_app --factory --host 0.0.0.0 --port
 pytest -q
 ```
 
+> [!NOTE]
+> 仓库的 CI 在 GitHub Actions 中运行 pytest 与镜像构建；本地提交前跑一遍 `pytest -q` 即可（测试不依赖网络与真实账号）。
+
 ## 目录结构
 
 ```text
 app/
-  main.py            FastAPI 应用与全部 HTTP 路由
+  main.py            FastAPI 应用、HTTP 路由、访问日志过滤器
   config.py          环境变量配置
   service.py         签到编排：重试、加锁、记录、日志
   natfrp.py          natfrp / OpenID 纯 HTTP 协议实现
   captcha_gateway.py captcha-gateway /solve 客户端
   scheduler.py       每日定时判断与后台调度线程
   security.py        Fernet 加密与 HMAC 会话签名
-  storage.py         SQLite 数据层
+  storage.py         SQLite 数据层与记录自动清理
   timeutil.py        时间、字节格式化、奖励文本解析
   errors.py          业务异常
-  static/            原生 WebUI（index.html / style.css / sw.js / icons / js/ 原生 ES 模块，零构建）
-tests/               pytest 测试（模拟 natfrp 全流程与 API）
+  static/            原生 WebUI
+    index.html / style.css / sw.js / icons/
+    js/              原生 ES 模块（core / accounts / records / logs / dashboard / settings / app，零构建）
+tests/               pytest 测试（模拟 natfrp 全流程、API、存储清理与日志过滤）
+docs/banner.svg      README 横幅
 Dockerfile / docker-compose.yml / docker-compose.image.yml
 .github/workflows/   ci.yml（测试）与 docker.yml（构建并推送 GHCR）
 ```
@@ -195,6 +243,10 @@ Dockerfile / docker-compose.yml / docker-compose.image.yml
 
 - 推送到 `main`：`.github/workflows/ci.yml` 运行 `pytest`；`.github/workflows/docker.yml` 构建并推送 `ghcr.io/dremous/natfrp-autosign` 的 `latest`、`main`、`sha-<短提交>` 标签，均支持 `workflow_dispatch` 手动触发。
 - 不依赖 GitHub Actions 定时任务，签到调度运行在你自己的 Docker 主机上，不受 Actions cron 延迟/停用影响。
+
+## 相关项目
+
+- [Dremous/captcha-gateway](https://github.com/Dremous/captcha-gateway)：自建极验 v3/v4 打码网关，提供 `/solve` 接口与 WebUI 管理，是 natfrp-autosign 登录/签到验证码的识别后端。
 
 ## 致谢与免责声明
 
