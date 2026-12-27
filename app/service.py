@@ -44,8 +44,16 @@ logger = logging.getLogger("natfrp_autosign")
 
 TRIGGER_LABELS = {"manual": "手动", "schedule": "定时", "catchup": "补签", "retry": "重试"}
 
-# 登录验证码遇到 50001（如极验下发 space 空间点选题型）时，单次尝试内最多换几张登录验证码
+# 验证码遇到 50001（极验下发 space 题型、滑块风控 error_113 等）时，单次尝试内最多换几张验证码
 LOGIN_CAPTCHA_TRIES = 4
+SIGN_CAPTCHA_TRIES = 4
+# 每次换验证码前等待秒数（按失败次数递增，最后一次沿用末项）
+CAPTCHA_RETRY_DELAYS = (2.0, 4.0, 8.0)
+
+
+def _captcha_retry_delay(failed_try: int) -> float:
+    index = max(0, min(failed_try - 1, len(CAPTCHA_RETRY_DELAYS) - 1))
+    return float(CAPTCHA_RETRY_DELAYS[index])
 
 
 @dataclass
@@ -548,8 +556,8 @@ class CheckinService:
             log("INFO", "正在打开 natfrp 登录入口…")
             natfrp.prime_login_session()
 
-            # 极验登录验证码可能下发 space（3D 空间点选）等暂不支持的题型：
-            # 网关返回 50001 时立刻换一张新的登录验证码重试，而不是直接浪费整轮尝试。
+            # 极验登录验证码可能下发 space（3D 空间点选）等暂不支持的题型，或遇到滑块
+            # 风控 error_113：网关返回 50001 时换一张新的登录验证码退避重试，而不是直接浪费整轮尝试。
             login_solution = None
             last_gateway_error: GatewayError | None = None
             for login_try in range(1, LOGIN_CAPTCHA_TRIES + 1):
@@ -572,7 +580,7 @@ class CheckinService:
                             "WARN",
                             f"登录验证码未通过（{exc.message}），换一张登录验证码重试…",
                         )
-                        self._sleep(1.0)
+                        self._sleep(_captcha_retry_delay(login_try))
             if login_solution is None:
                 detail = last_gateway_error.message if last_gateway_error else "未知原因"
                 raise NatfrpError(
@@ -607,8 +615,35 @@ class CheckinService:
 
             log("INFO", "今日尚未签到，正在获取签到验证码配置…")
             gt2, challenge2 = natfrp.get_sign_captcha()
-            log("INFO", f"正在请求 captcha-gateway 识别签到验证码（challenge {challenge2[:8]}…）")
-            sign_solution = gateway.solve(gt2, challenge2)
+            sign_solution = None
+            last_sign_gateway_error: GatewayError | None = None
+            for sign_try in range(1, SIGN_CAPTCHA_TRIES + 1):
+                log(
+                    "INFO",
+                    f"正在请求 captcha-gateway 识别签到验证码（challenge {challenge2[:8]}…，"
+                    f"第 {sign_try}/{SIGN_CAPTCHA_TRIES} 张）",
+                )
+                try:
+                    sign_solution = gateway.solve(gt2, challenge2)
+                    break
+                except GatewayError as exc:
+                    last_sign_gateway_error = exc
+                    if not exc.retryable or exc.code != 50001:
+                        raise
+                    if sign_try < SIGN_CAPTCHA_TRIES:
+                        log(
+                            "WARN",
+                            f"签到验证码未通过（{exc.message}），换一张签到验证码重试…",
+                        )
+                        self._sleep(_captcha_retry_delay(sign_try))
+                        gt2, challenge2 = natfrp.get_sign_captcha()
+            if sign_solution is None:
+                detail = last_sign_gateway_error.message if last_sign_gateway_error else "未知原因"
+                raise NatfrpError(
+                    f"签到验证码连续 {SIGN_CAPTCHA_TRIES} 张未通过：{detail}",
+                    retryable=True,
+                    code="sign_captcha",
+                )
             log("INFO", "签到验证码已通过，正在提交签到…")
             sign_message, _payload = natfrp.submit_sign(
                 sign_solution.challenge, sign_solution.validate

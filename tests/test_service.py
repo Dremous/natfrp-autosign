@@ -7,7 +7,12 @@ from app.config import AppConfig
 from app.errors import GatewayError
 from app.natfrp import COMMON_HEADERS
 from app.security import SecretBox
-from app.service import LOGIN_CAPTCHA_TRIES, CheckinService
+from app.service import (
+    CAPTCHA_RETRY_DELAYS,
+    LOGIN_CAPTCHA_TRIES,
+    SIGN_CAPTCHA_TRIES,
+    CheckinService,
+)
 from app.storage import Database
 from app.timeutil import today_in_tz
 from fakes import FakeGateway, FakeNatfrpSite, form_get
@@ -21,6 +26,7 @@ def build_service(
     max_attempts: int = 3,
     retry_delay: int = 0,
     configure_gateway: bool = True,
+    sleeps: list[float] | None = None,
 ):
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -38,7 +44,7 @@ def build_service(
             headers=dict(COMMON_HEADERS),
         ),
         gateway_factory=lambda url, key, timeout: gw,
-        sleep_fn=lambda seconds: None,
+        sleep_fn=(sleeps.append if sleeps is not None else (lambda seconds: None)),
         account_delay_sec=0,
     )
     if configure_gateway:
@@ -163,10 +169,15 @@ def test_wrong_password_fails_fast(tmp_path) -> None:
 
 def test_gateway_recognition_error_retries_with_new_captcha(tmp_path) -> None:
     site = FakeNatfrpSite()
+    sign_error = GatewayError(
+        "captcha-gateway 未能识别验证码（50001）：playwright slide failed: error_113",
+        retryable=True,
+        code=50001,
+    )
     gateway = FakeGateway(
         plan=[
             GatewaySolution(challenge="login-challenge", validate="login-validate"),
-            GatewayError("captcha-gateway 未能识别验证码（50001）", retryable=True, code=50001),
+            *[sign_error for _ in range(SIGN_CAPTCHA_TRIES)],
             GatewaySolution(challenge="login-challenge", validate="login-validate-2"),
             GatewaySolution(challenge="sign-challenge", validate="sign-validate-2"),
         ]
@@ -177,8 +188,10 @@ def test_gateway_recognition_error_retries_with_new_captcha(tmp_path) -> None:
     record = service.run_account(account["id"], "manual")
 
     assert record["status"] == "success"
-    assert len(gateway.calls) == 4
-    assert [call["gt"] for call in gateway.calls] == ["login-gt", "sign-gt", "login-gt", "sign-gt"]
+    assert len(gateway.calls) == 1 + SIGN_CAPTCHA_TRIES + 2
+    assert [call["gt"] for call in gateway.calls] == (
+        ["login-gt"] + ["sign-gt"] * SIGN_CAPTCHA_TRIES + ["login-gt", "sign-gt"]
+    )
     assert form_get(site.login_submissions[-1], "geetest_validate") == "login-validate-2"
     assert form_get(site.sign_submissions[-1], "geetest_validate") == "sign-validate-2"
 
@@ -266,6 +279,135 @@ def test_login_captcha_non_50001_gateway_error_not_switched(tmp_path) -> None:
     assert "42901" in record["message"]
     assert len(gateway.calls) == 1
     assert site.login_submissions == []
+
+
+def test_sign_captcha_switches_challenge_on_50001_and_backoff(tmp_path) -> None:
+    """签到验证码遇到 50001（如滑块风控 error_113）时换一张签到验证码，并按 2/4/8 秒退避。"""
+    site = FakeNatfrpSite()
+    sleeps: list[float] = []
+    gateway = FakeGateway(
+        plan=[
+            GatewaySolution(challenge="login-challenge", validate="login-validate"),
+            GatewayError(
+                "captcha-gateway 未能识别验证码（50001）：playwright slide failed: error_113",
+                retryable=True,
+                code=50001,
+            ),
+            GatewayError(
+                "captcha-gateway 未能识别验证码（50001）：playwright slide failed: error_113",
+                retryable=True,
+                code=50001,
+            ),
+            GatewayError(
+                "captcha-gateway 未能识别验证码（50001）：playwright slide failed: error_113",
+                retryable=True,
+                code=50001,
+            ),
+            GatewaySolution(challenge="sign-challenge", validate="sign-validate-2"),
+        ]
+    )
+    service, db, box, _gateway = build_service(
+        tmp_path, site, gateway=gateway, max_attempts=1, sleeps=sleeps
+    )
+
+    account = service.create_account("", "tester", "pw")
+    record = service.run_account(account["id"], "manual")
+
+    assert record["status"] == "success"
+    assert [call["gt"] for call in gateway.calls] == ["login-gt", "sign-gt", "sign-gt", "sign-gt", "sign-gt"]
+    sign_gets = [
+        path
+        for method, path in site.requests
+        if method == "GET" and path.startswith("www.natfrp.com/cgi/v4/user/sign")
+    ]
+    assert len(sign_gets) == SIGN_CAPTCHA_TRIES
+    assert len(site.sign_submissions) == 1
+    assert form_get(site.sign_submissions[-1], "geetest_validate") == "sign-validate-2"
+    assert sleeps == [2.0, 4.0, 8.0]
+    assert sleeps == list(CAPTCHA_RETRY_DELAYS)
+
+
+def test_login_captcha_retry_backoff_delays(tmp_path) -> None:
+    site = FakeNatfrpSite()
+    sleeps: list[float] = []
+    gateway = FakeGateway(
+        plan=[
+            GatewayError(
+                "captcha-gateway 未能识别验证码（50001）：error_113",
+                retryable=True,
+                code=50001,
+            ),
+            GatewayError(
+                "captcha-gateway 未能识别验证码（50001）：error_113",
+                retryable=True,
+                code=50001,
+            ),
+            GatewaySolution(challenge="login-challenge", validate="login-validate-3"),
+            GatewaySolution(challenge="sign-challenge", validate="sign-validate-3"),
+        ]
+    )
+    service, db, box, _gateway = build_service(
+        tmp_path, site, gateway=gateway, max_attempts=1, sleeps=sleeps
+    )
+
+    account = service.create_account("", "tester", "pw")
+    record = service.run_account(account["id"], "manual")
+
+    assert record["status"] == "success"
+    assert [call["gt"] for call in gateway.calls] == ["login-gt", "login-gt", "login-gt", "sign-gt"]
+    assert sleeps == [2.0, 4.0]
+
+
+def test_sign_captcha_exhausts_tries_without_spending_attempts(tmp_path) -> None:
+    site = FakeNatfrpSite()
+    gateway = FakeGateway(
+        plan=[
+            GatewaySolution(challenge="login-challenge", validate="login-validate"),
+            *[
+                GatewayError(
+                    "captcha-gateway 未能识别验证码（50001）：playwright slide failed: error_113",
+                    retryable=True,
+                    code=50001,
+                )
+                for _ in range(SIGN_CAPTCHA_TRIES)
+            ],
+        ]
+    )
+    service, db, box, _gateway = build_service(tmp_path, site, gateway=gateway, max_attempts=1)
+
+    account = service.create_account("", "tester", "pw")
+    record = service.run_account(account["id"], "manual")
+
+    assert record["status"] == "failed"
+    assert f"签到验证码连续 {SIGN_CAPTCHA_TRIES} 张未通过" in record["message"]
+    assert "error_113" in record["message"]
+    assert len(gateway.calls) == 1 + SIGN_CAPTCHA_TRIES
+    assert site.sign_submissions == []
+
+
+def test_sign_captcha_non_50001_gateway_error_not_switched(tmp_path) -> None:
+    site = FakeNatfrpSite()
+    gateway = FakeGateway(
+        plan=[
+            GatewaySolution(challenge="login-challenge", validate="login-validate"),
+            GatewayError("captcha-gateway 请求频率超限（42901）", retryable=True, code=42901),
+        ]
+    )
+    service, db, box, _gateway = build_service(tmp_path, site, gateway=gateway, max_attempts=1)
+
+    account = service.create_account("", "tester", "pw")
+    record = service.run_account(account["id"], "manual")
+
+    assert record["status"] == "failed"
+    assert "42901" in record["message"]
+    assert [call["gt"] for call in gateway.calls] == ["login-gt", "sign-gt"]
+    sign_gets = [
+        path
+        for method, path in site.requests
+        if method == "GET" and path.startswith("www.natfrp.com/cgi/v4/user/sign")
+    ]
+    assert len(sign_gets) == 1
+    assert site.sign_submissions == []
 
 
 def test_sign_captcha_supports_jsonp(tmp_path) -> None:
